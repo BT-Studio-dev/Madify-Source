@@ -1,0 +1,45 @@
+name: Build
+
+# Builds Madify in public from this repository and attests the result, so that anyone can check which commit a
+# download was built from:  gh attestation verify Madify-Setup.exe --repo madriztra/Madify-Source
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        shell: pwsh
+        run: rustup default stable
+
+      - name: Test and build
+        shell: pwsh
+        run: |
+          ./build.ps1 -Test
+          "Commit ``$env:GITHUB_SHA``", '' >> $env:GITHUB_STEP_SUMMARY
+          Get-ChildItem dist | ForEach-Object { "- ``$($_.Name)`` SHA-256 ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``" } >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/Madify-Setup.exe
+            dist/Madify-Portable.zip
+            dist/Madify.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: madify
+          path: dist/*
+          if-no-files-found: error
