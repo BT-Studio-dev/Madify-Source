@@ -1,6 +1,6 @@
-//! Penerjemah halaman dan teks pilihan, memakai layanan Google Translate. Ditulis oleh PhamTriHien
-//! (Madify-Source PR #2). Teks dikirim ke Google hanya saat pengguna meminta terjemahan, dan skripnya
-//! baru dipasang ke halaman saat itu juga, kecuali terjemahan cepat dinyalakan.
+//! Translator for pages and selected text, using Google Translate. Written by PhamTriHien (Madify-Source PR #2).
+//! Text is only sent to Google when the user asks for a translation, and the script is only added to a page at that
+//! moment, unless quick translation is turned on.
 use crate::google::http;
 use crate::lang::{code, tr};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +22,7 @@ pub const TARGETS: [(&str, &str); 10] = [
 
 const BATCH_MAX_ITEMS: usize = 32;
 const BATCH_MAX_BYTES: usize = 6_000;
-/// Permintaan yang dilayani bersamaan; halaman tidak boleh memicu thread tanpa batas.
+/// Requests served at the same time; a page must not be able to start unlimited threads.
 const JOBS: usize = 4;
 const QUICK_MAX_CHARS: usize = 1_200;
 
@@ -30,7 +30,7 @@ fn find(want: &str) -> Option<&'static str> {
     TARGETS.iter().find(|(c, _)| c.eq_ignore_ascii_case(want)).map(|(c, _)| *c)
 }
 
-/// Bahasa tujuan. Kosong atau tidak dikenal: ikut bahasa antarmuka Madify.
+/// Target language. Empty or unknown: same as Madify's interface.
 pub fn valid_target(want: &str) -> &'static str {
     find(want).or_else(|| find(code())).or_else(|| find(code().split('-').next()?)).unwrap_or("en")
 }
@@ -232,7 +232,7 @@ pub fn handle_req(raw: &str) -> Option<String> {
     let rid = v.get("rid").and_then(Value::as_u64).unwrap_or(0);
     let gen = v.get("gen").and_then(Value::as_u64).unwrap_or(0);
     let tl = v.get("tl").and_then(Value::as_str).unwrap_or("");
-    // Pengaman: dilepas otomatis saat fungsi ini selesai.
+    // Guard: released automatically when this function ends.
     struct Job;
     impl Drop for Job {
         fn drop(&mut self) {
@@ -308,7 +308,7 @@ function ensureUI(){
   host.id='__madify_tr_host__';
   host.style.cssText='all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0;pointer-events:none;';
   const shadow=host.attachShadow({mode:'closed'});
-  // Bukan elemen <style>: situs dengan CSP ketat memblokirnya.
+  // Not a <style> element: sites with a strict CSP block it.
   const style=new CSSStyleSheet();
   style.replaceSync(`
     :host{all:initial;font-family:"Segoe UI",system-ui,-apple-system,sans-serif;}

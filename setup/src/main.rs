@@ -1,5 +1,5 @@
-//! Installer dan uninstaller Madify. Satu exe, tampilannya digambar sendiri dengan tema bawaan (Api).
-//! Lava di latar mengikuti kemajuan: menyala saat memasang, padam saat mencopot.
+//! Madify's installer and uninstaller. One exe that draws its own interface with the built-in Fire theme. The lava
+//! in the background follows the progress: it lights up while installing and goes out while removing.
 #![windows_subsystem = "windows"]
 #![allow(dead_code)]
 
@@ -57,12 +57,12 @@ struct Setup {
     opts: [bool; 2],
     born: Instant,
     since: Instant,
-    /// Kemajuan nyata, dan nilai yang sedang ditampilkan (mengejar dengan halus).
+    /// The real progress, and the value being shown (which catches up smoothly).
     goal: f32,
     shown: f32,
     end: Option<Result<PathBuf, String>>,
     exe: Option<PathBuf>,
-    /// Versi yang sudah terpasang, dan perbandingannya dengan versi di installer ini.
+    /// The installed version, and how it compares to the one in this installer.
     old: Option<(String, std::cmp::Ordering)>,
     rx: Receiver<Note>,
     tx: std::sync::mpsc::Sender<Note>,
@@ -128,7 +128,7 @@ impl Setup {
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 
-    /// Satu langkah: terima kabar dari pekerja, geser angka yang tampil.
+    /// One step: receive news from the worker and move the displayed number.
     fn tick(&mut self) {
         while let Ok(n) = self.rx.try_recv() {
             match n {
@@ -196,7 +196,7 @@ impl Setup {
         self.hits.push((r, hit));
     }
 
-    /// Pilihan centang dalam pil gelap, terpusat di `cx`.
+    /// A checkbox in a dark pill, centered at `cx`.
     fn check(&mut self, c: &Canvas, x: i32, y: i32, w: i32, text: &str, i: usize) {
         let s = |v: i32| v * self.dpi / 96;
         let r = rect(x, y, w, s(40));
@@ -219,13 +219,13 @@ impl Setup {
         let s = move |v: i32| v * dpi / 96;
         let (w, h) = (s(W), s(H));
         let buf = Surface::new(dc, w, h);
-        let c = Canvas::new(buf.dc);
+        let c = Canvas::new(&buf);
         let all = rect(0, 0, w, h);
         c.fill(&all, 0x120a1c);
         self.hits.clear();
         let t = self.born.elapsed().as_secs_f32();
 
-        // latar: gunung dengan tinggi lava sesuai kemajuan
+        // background: a mountain with lava as high as the progress
         let heat = match (self.mode, &self.page) {
             (Mode::Remove, Page::Ready | Page::Failed(_)) => 0.7,
             (Mode::Remove, Page::Working) => 0.7 * (1.0 - self.shown),
@@ -241,7 +241,7 @@ impl Setup {
         }
         c.shade(&all, ((230.0 - 120.0 * ease(t / 0.9)) as u32) << 24 | 0x0c0714);
 
-        // percikan bara; makin panas makin banyak
+        // embers; the hotter, the more
         let sparks = 14 + (heat * 46.0) as u32;
         for n in 0..sparks {
             let r = |k: u32| ((n * 7919 + k * 104_729) % 1000) as f32 / 1000.0;
@@ -252,7 +252,7 @@ impl Setup {
             c.round(&rect(x as i32, (h as f32 * (1.05 - life * 1.1)) as i32, d, d), d / 2, a << 24 | mix(RED, GOLD, r(7)));
         }
 
-        // logo dengan cincin kemajuan
+        // logo with a progress ring
         let (cx, cy) = (w / 2, s(168));
         let grow_in = bounce((t - 0.1) / 0.7);
         if t > 0.1 {
@@ -274,7 +274,7 @@ impl Setup {
                 c.arc(&ring, s(6), GOLD, -90.0, 360.0 * part);
             }
             if self.page == Page::Done {
-                // gelombang cahaya saat selesai
+                // a wave of light when finished
                 let p = self.since.elapsed().as_secs_f32() / 1.1;
                 if p < 1.0 {
                     let r = r + (s(260) as f32 * ease(p)) as i32;
@@ -283,7 +283,7 @@ impl Setup {
             }
         }
 
-        // tulisan
+        // text
         let gone = self.mode == Mode::Remove;
         let (title, sub): (&str, String) = match (&self.page, self.mode) {
             (Page::Ready, Mode::Remove) => (tr("Copot Madify"), tr("Aplikasi dan pintasannya akan dihapus dari komputer ini").into()),
@@ -321,7 +321,7 @@ impl Setup {
             c.text(&sub, &rect(s(20), s(330) + dy, w - s(40), s(28)), f, mix(0x1a1020, SOFT, p), CENTER);
         }
 
-        // pilihan dan tombol
+        // options and buttons
         if p > 0.4 {
             match (&self.page, self.mode) {
                 (Page::Ready, Mode::Remove) => {
@@ -332,7 +332,7 @@ impl Setup {
                     self.pill(&c, rect(cx + s(6), s(440), s(200), s(48)), tr("Tidak jadi"), Hit::Cancel, false);
                 }
                 (Page::Ready, _) if self.old.is_some() => {
-                    // Sudah terpasang: perbarui bila lebih lama, selain itu cukup dibuka.
+                    // Already installed: update when older, otherwise just open it.
                     let less = matches!(self.old, Some((_, Less)));
                     let newer = matches!(self.old, Some((_, Greater)));
                     let (go, open) = (rect(cx - s(206), s(420), s(200), s(48)), rect(cx + s(6), s(420), s(200), s(48)));
@@ -361,7 +361,7 @@ impl Setup {
             }
         }
 
-        // pilihan bahasa di kiri atas, tombol tutup di kanan atas
+        // language choices at the top left, close button at the top right
         if self.page == Page::Ready {
             let mut x = s(20);
             for (i, (name, _)) in lang::LANGS.iter().enumerate() {
@@ -391,6 +391,8 @@ impl Setup {
     }
 
     fn at(&self, x: i32, y: i32) -> Option<Hit> {
+        // The buttons are recorded in layout coordinates, which are mirrored in Arabic.
+        let x = gfx::side_x(x, 1, W * self.dpi / 96);
         self.hits.iter().rev().find(|(r, _)| hit(r, x, y)).map(|(_, h)| *h)
     }
 }
@@ -427,7 +429,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }),
             WM_MOUSELEAVE => with(|s| s.hover = None),
             WM_LBUTTONDOWN => {
-                // Area kosong menggeser jendela.
+                // Empty areas drag the window.
                 let mut empty = false;
                 with(|s| empty = s.at(x, y).is_none());
                 if empty {
@@ -449,7 +451,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 _ => {}
             }),
             WM_CLOSE => {
-                // Pekerjaan yang sedang berjalan tidak dipotong di tengah.
+                // Work in progress is not cut off halfway.
                 let mut busy = false;
                 with(|s| busy = s.page == Page::Working);
                 if !busy {
@@ -463,7 +465,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
     LRESULT(0)
 }
 
-/// Tanpa jendela, untuk WinGet dan skrip. 0 berhasil, 1 gagal, 2 Madify sedang terbuka, 3 yang terpasang lebih baru.
+/// Without a window, for WinGet and scripts. 0 success, 1 failure, 2 Madify is open, 3 a newer version is
+/// installed.
 fn run_silent(mode: Mode, target: Option<PathBuf>) -> i32 {
     let done = match mode {
         Mode::Remove => work::uninstall(false, |_| ()),
@@ -473,7 +476,7 @@ fn run_silent(mode: Mode, target: Option<PathBuf>) -> i32 {
             if old.as_ref().is_some_and(|(_, v)| work::order(v) > work::order(env!("CARGO_PKG_VERSION"))) {
                 return 3;
             }
-            // Seperti di jendela: pemasangan ulang tidak membuat pintasan yang mungkin sengaja dihapus.
+            // As in the window: reinstalling does not create shortcuts that may have been deleted on purpose.
             work::install(old.is_none(), old.is_none(), 0, |_| ())
         }
     };
@@ -489,6 +492,7 @@ fn main() {
     let has = |n: &str| args.iter().position(|a| a == n);
     let mode = if has("--uninstall").is_some() { Mode::Remove } else if has("--update").is_some() { Mode::Update } else { Mode::Install };
     let silent = args.iter().any(|a| a.eq_ignore_ascii_case("--silent") || a.eq_ignore_ascii_case("/S"));
+    work::tidy();
     if silent {
         std::process::exit(run_silent(mode, has("--update").and_then(|i| args.get(i + 1)).map(PathBuf::from)));
     }
@@ -496,7 +500,7 @@ fn main() {
         return;
     }
     let target = has("--update").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-    // Uninstaller dan pembaruan memakai bahasa yang dipilih di Madify.
+    // The uninstaller and updates use the language chosen in Madify.
     let lang = [target.as_ref().and_then(|t| Some(t.parent()?.join("data"))), Some(work::data())]
         .into_iter()
         .flatten()
@@ -529,7 +533,7 @@ fn main() {
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
         let (tx, rx) = channel();
-        // Latar dilukis di thread lain, mulai dari yang pertama tampil.
+        // The background is painted on another thread, starting with the first one shown.
         let sky = tx.clone();
         let first = if mode == Mode::Remove { 6 } else { 1 };
         std::thread::spawn(move || {
@@ -545,7 +549,7 @@ fn main() {
         let found = if mode == Mode::Install { work::installed() } else { None };
         let old = found.as_ref().map(|(_, v)| (v.clone(), work::order(v).cmp(&work::order(env!("CARGO_PKG_VERSION")))));
         let exe = found.map(|f| f.0);
-        // Pemasangan ulang tidak membuat pintasan baru yang mungkin sengaja sudah dihapus.
+        // Reinstalling does not create new shortcuts that may have been deleted on purpose.
         let shortcuts = mode == Mode::Install && old.is_none();
         let f = |px: i32, weight: i32, icon: bool| Font::new(px * dpi / 96, weight, icon);
         S.set(Some(Setup {
@@ -567,8 +571,5 @@ fn main() {
             DispatchMessageW(&m);
         }
         S.set(None);
-    }
-    if mode == Mode::Remove {
-        work::forget_self();
     }
 }

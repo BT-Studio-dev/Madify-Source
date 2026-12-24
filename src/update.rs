@@ -1,5 +1,5 @@
-//! Pembaruan: baca rilis terbaru di GitHub, unduh installernya, dan cocokkan sidik SHA-256.
-//! Alamat repo diambil dari `repository` di Cargo.toml.
+//! Updates: read the latest release on GitHub, download its installer, and match the SHA-256 digest. The repository
+//! address comes from `repository` in Cargo.toml.
 use crate::google::{http, sha256};
 use std::path::{Path, PathBuf};
 
@@ -18,10 +18,10 @@ pub enum Msg {
 
 const SETUP: &str = "Madify-Setup.exe";
 
-/// (alamat API rilis, awalan alamat unduhan yang dipercaya)
+/// (release API address, trusted prefix of download addresses)
 pub fn source() -> Option<(String, String)> {
     if let Some(t) = option_env!("MADIFY_UJI_UPDATE") {
-        return Some((format!("{t}latest"), t.into())); // hanya untuk build uji
+        return Some((format!("{t}latest"), t.into())); // only for test builds
     }
     let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
     let path = repo.strip_prefix("https://github.com/")?;
@@ -37,12 +37,12 @@ fn numbers(v: &str) -> Option<[u32; 3]> {
     Some(n)
 }
 
-/// Benar bila `new` lebih baru dari `now`. Versi yang tidak terbaca dianggap tidak baru.
+/// True when `new` is newer than `now`. An unreadable version does not count as newer.
 fn newer(new: &str, now: &str) -> bool {
     matches!((numbers(new), numbers(now)), (Some(a), Some(b)) if a > b)
 }
 
-/// Rilis terbaru, bila lebih baru dari versi ini dan installernya punya sidik.
+/// The latest release, when it is newer than this version and its installer has a digest.
 pub fn check(api: &str, trusted: &str) -> Option<News> {
     let raw = http("GET", api, "Accept: application/vnd.github+json", &[]).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
@@ -57,7 +57,7 @@ pub fn check(api: &str, trusted: &str) -> Option<News> {
     ok.then(|| News { version: tag.trim_start_matches(['v', 'V']).into(), url: url.into(), sha: sha.to_ascii_lowercase() })
 }
 
-/// Unduh installer ke `dir`. Berkas yang sidiknya tidak cocok tidak pernah ditulis.
+/// Download the installer into `dir`. A file whose digest does not match is never written.
 pub fn fetch(n: &News, dir: &Path) -> Result<PathBuf, String> {
     let raw = http("GET", &n.url, "", &[])?;
     let got: String = sha256(&raw).iter().map(|b| format!("{b:02x}")).collect();

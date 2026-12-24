@@ -1,6 +1,6 @@
-//! Login Google (OAuth 2.0 untuk aplikasi desktop, dengan PKCE).
-//! Login dibuka di browser bawaan pengguna, karena Google menolak login dari browser tertanam.
-//! Token hanya dipakai sekali untuk mengambil profil, lalu dibuang; tidak pernah ditulis ke disk.
+//! Google sign-in (OAuth 2.0 for desktop applications, with PKCE). Sign-in opens in the user's default browser,
+//! because Google refuses it in embedded browsers. The token is used once to fetch the profile and then discarded;
+//! it is never written to disk.
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::io::{Read, Write};
@@ -26,10 +26,11 @@ pub struct Config {
     user: String,
 }
 
-/// google.json yang ditanam saat build (kosong bila tidak ada), supaya pengguna tidak perlu menyiapkan apa pun.
+/// google.json embedded at build time (empty when missing), so that users do not have to prepare anything.
 static BUILT_IN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.json"));
 
-/// Baca Client ID dari google.json (berkas dari Google Cloud): di folder data, di samping exe, atau yang ditanam.
+/// Read the Client ID from google.json (a file from Google Cloud): in the data folder, next to the exe, or the
+/// embedded one.
 pub fn config(dir: &Path) -> Option<Config> {
     let exe = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("google.json")));
     let raw = [Some(dir.join("google.json")), exe].into_iter().flatten().find_map(|p| std::fs::read(p).ok()).unwrap_or_else(|| BUILT_IN.to_vec());
@@ -166,7 +167,7 @@ fn param(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(dec)
 }
 
-/// Tunggu browser kembali ke alamat lokal membawa kode login.
+/// Wait until the browser returns to the local address with the sign-in code.
 fn wait_code(l: &TcpListener, state: &str, stop: &AtomicBool) -> Result<String, String> {
     l.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(300);
@@ -186,7 +187,7 @@ fn wait_code(l: &TcpListener, state: &str, stop: &AtomicBool) -> Result<String, 
         }
         let text = String::from_utf8_lossy(&req).into_owned();
         let query = text.split_whitespace().nth(1).and_then(|p| p.split_once('?')).map_or("", |p| p.1);
-        // Permintaan tanpa state yang cocok (favicon, situs lain) diabaikan.
+        // Requests without a matching state (favicon, other sites) are ignored.
         let ours = param(query, "state").as_deref() == Some(state);
         let msg = if ours { "Madify: OK. You can close this tab. / Tab ini boleh ditutup." } else { "Madify" };
         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}", msg.len());
@@ -197,14 +198,14 @@ fn wait_code(l: &TcpListener, state: &str, stop: &AtomicBool) -> Result<String, 
     Err("waktu habis".into())
 }
 
-/// Jalankan seluruh alur login. `open` membuka alamat di browser pengguna.
-/// Izin Google Drive hanya diminta bila `drive`. Hasilnya akun, isi berkas foto (boleh kosong), dan refresh token.
+/// Run the whole sign-in flow. `open` opens an address in the user's browser. Google Drive permission is only
+/// requested when `drive`. Returns the account, the photo file (may be empty), and the refresh token.
 pub fn login(cfg: &Config, stop: &AtomicBool, drive: bool, open: impl FnOnce(&str)) -> Result<(Account, Vec<u8>, String), String> {
     let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let back = format!("http://127.0.0.1:{}", l.local_addr().map_err(|e| e.to_string())?.port());
     let (state, verifier) = (random()?, random()?);
-    // Scope drive.appdata: penyimpanan tersembunyi khusus Madify di Google Drive pengguna (untuk sync).
-    // access_type=offline + prompt=consent agar Google mengembalikan refresh token (untuk sync tanpa login ulang).
+    // Scope drive.appdata: hidden storage just for Madify in the user's Google Drive (for sync).
+    // access_type=offline + prompt=consent make Google return a refresh token (to sync without signing in again).
     let extra = if drive { "%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.appdata&access_type=offline&prompt=consent" } else { "&prompt=select_account" };
     open(&format!(
         "{}?client_id={}&redirect_uri={}&response_type=code&scope=openid%20email%20profile{extra}&state={state}&code_challenge={}&code_challenge_method=S256",
@@ -218,7 +219,7 @@ pub fn login(cfg: &Config, stop: &AtomicBool, drive: bool, open: impl FnOnce(&st
     let raw = http("POST", &cfg.token, "Content-Type: application/x-www-form-urlencoded", form.as_bytes())?;
     let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     let token = v.get("access_token").and_then(|t| t.as_str()).ok_or("token")?;
-    // Refresh token hanya dikembalikan bila access_type=offline + prompt=consent (bisa kosong).
+    // The refresh token is only returned with access_type=offline + prompt=consent (may be empty).
     let refresh = v.get("refresh_token").and_then(|t| t.as_str()).unwrap_or("").to_string();
     let raw = http("GET", &cfg.user, &format!("Authorization: Bearer {token}"), &[])?;
     let u: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
@@ -232,7 +233,7 @@ pub fn login(cfg: &Config, stop: &AtomicBool, drive: bool, open: impl FnOnce(&st
     Ok((Account { name, email }, photo, refresh))
 }
 
-/// Tukar refresh token dengan access token baru (dipakai saat sync, tanpa login ulang).
+/// Exchange the refresh token for a new access token (used while syncing, without signing in again).
 pub fn access_from_refresh(cfg: &Config, refresh: &str) -> Result<String, String> {
     let form = format!(
         "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
@@ -243,16 +244,16 @@ pub fn access_from_refresh(cfg: &Config, refresh: &str) -> Result<String, String
     v.get("access_token").and_then(|t| t.as_str()).map(String::from).ok_or_else(|| "token".into())
 }
 
-/// Server Google tiruan, hanya untuk build uji. Ditetapkan saat build, bukan dibaca saat berjalan,
-/// supaya program lain tidak bisa membelokkan token pengguna lewat variabel lingkungan.
+/// A fake Google server, only for test builds. Set at build time instead of read at run time, so that other
+/// programs cannot divert the user's token through an environment variable.
 const FAKE: Option<&str> = option_env!("MADIFY_UJI_GOOGLE");
 
-/// Alamat REST Google Drive.
+/// Google Drive REST addresses.
 fn drive_base() -> String {
     FAKE.unwrap_or("https://www.googleapis.com").into()
 }
 
-/// Cari id berkas sync di appDataFolder (None bila belum ada).
+/// Find the id of the sync file in appDataFolder (None when it does not exist yet).
 fn drive_id(base: &str, token: &str, name: &str) -> Result<Option<String>, String> {
     let url = format!("{base}/drive/v3/files?spaces=appDataFolder&q=name%3D%27{}%27&fields=files(id)", enc(name));
     let raw = http("GET", &url, &format!("Authorization: Bearer {token}"), &[])?;
@@ -265,7 +266,7 @@ fn drive_id(base: &str, token: &str, name: &str) -> Result<Option<String>, Strin
         .map(String::from))
 }
 
-/// Unduh isi berkas sync dari appDataFolder (None bila belum ada).
+/// Download the content of the sync file from appDataFolder (None when it does not exist yet).
 pub fn drive_download(token: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
     let base = drive_base();
     let Some(id) = drive_id(&base, token, name)? else { return Ok(None) };
@@ -273,7 +274,7 @@ pub fn drive_download(token: &str, name: &str) -> Result<Option<Vec<u8>>, String
     Ok(Some(http("GET", &url, &format!("Authorization: Bearer {token}"), &[])?))
 }
 
-/// Unggah berkas sync ke appDataFolder: buat bila belum ada, perbarui bila sudah.
+/// Upload the sync file to appDataFolder: create it when missing, update it when present.
 pub fn drive_upload(token: &str, name: &str, data: &[u8]) -> Result<(), String> {
     let base = drive_base();
     let auth = format!("Authorization: Bearer {token}");
@@ -304,13 +305,13 @@ mod tests {
 
     #[test]
     fn penyandian() {
-        // Contoh resmi PKCE dari RFC 7636 lampiran B.
+        // The official PKCE example from RFC 7636 appendix B.
         assert_eq!(b64url(&sha256(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         assert_eq!(dec("4%2F0Ab+c%zz"), "4/0Ab c%zz");
         assert_eq!(enc("a b/ñ"), "a%20b%2F%C3%B1");
     }
 
-    /// Alur penuh memakai server tiruan lokal sebagai pengganti Google.
+    /// The complete flow, with a local fake server standing in for Google.
     #[test]
     fn alur_login_tiruan() {
         let srv = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -352,7 +353,7 @@ mod tests {
             let q = url.split_once('?').unwrap().1.to_string();
             std::thread::spawn(move || {
                 let (back, state) = (param(&q, "redirect_uri").unwrap(), param(&q, "state").unwrap());
-                // state palsu harus diabaikan
+                // a forged state must be ignored
                 let _ = http("GET", &format!("{back}/?state=palsu&code=jahat"), "", &[]);
                 http("GET", &format!("{back}/?state={state}&code=4%2Fkode"), "", &[]).unwrap();
             });

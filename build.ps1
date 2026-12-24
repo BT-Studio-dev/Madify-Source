@@ -22,5 +22,20 @@ if (Test-Path "$target\portable") { Remove-Item "$target\portable" -Recurse -For
 New-Item -ItemType Directory -Force "$portable\data" | Out-Null
 Copy-Item dist\Madify.exe $portable
 Copy-Item assets\portable.txt "$portable\data\README.txt"
+Copy-Item LICENSE "$portable\LICENSE.txt"
+# The source code goes along: only files that Git tracks, so nothing private such as google.json can slip in.
+# In a copy without Git (an unpacked source folder) every file came from such a list, except what is built here.
+if (Test-Path .git) {
+    $files = git -c core.quotepath=off ls-files
+    if ($LASTEXITCODE) { throw 'git ls-files failed' }
+} else {
+    $files = Get-ChildItem -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($PSScriptRoot.Length + 1).Replace('\', '/') } |
+        Where-Object { $_ -notmatch '^(target|dist|data)/|^(Madify\.exe|Madify-lama\.exe|google\.json)$' }
+}
+foreach ($f in $files | Where-Object { $_ -notmatch '^(screenshot|store/screenshots)/' }) {
+    $to = "$portable\source\$f"
+    New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+    Copy-Item -LiteralPath $f $to
+}
 Compress-Archive -Path $portable -DestinationPath dist\Madify-Portable.zip -Force
 Get-ChildItem dist\*.exe, dist\*.zip | ForEach-Object { '{0,-20} {1,8:N0} KB  {2}' -f $_.Name, ($_.Length / 1KB), (Get-FileHash $_ -Algorithm SHA256).Hash }

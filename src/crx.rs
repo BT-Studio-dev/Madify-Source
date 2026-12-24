@@ -1,4 +1,4 @@
-//! Ekstensi dari Chrome Web Store: unduh paketnya, cocokkan pemiliknya, bongkar, dan baca manifestnya.
+//! Extensions from the Chrome Web Store: download the package, match its owner, unpack it, and read its manifest.
 use crate::google::{http_max, sha256};
 use crate::lang::{tr, trf};
 use serde_json::Value;
@@ -13,36 +13,38 @@ pub struct Info {
     pub name: String,
     pub version: String,
     pub about: String,
-    /// Halaman tombol dan halaman pilihan, relatif terhadap folder ekstensi.
+    /// The button page and the options page, relative to the extension folder.
     pub popup: String,
     pub options: String,
+    /// The page that replaces the new tab.
+    pub newtab: String,
     pub icon: Option<PathBuf>,
-    /// Punya tombol tanpa halaman: kliknya diteruskan ke ekstensi.
+    /// Has a button without a page: the click is passed on to the extension.
     pub click: bool,
-    /// Yang bisa dilakukan ekstensi ini, dalam bahasa pengguna.
+    /// What this extension can do, in the user's language.
     pub access: Vec<String>,
-    /// Untuk pengelola skrip pengguna: nama-nama yang mungkin dipakai dunia terpisahnya.
+    /// For user script managers: the names their isolated worlds may use.
     pub worlds: Vec<String>,
-    /// Izin mentah, untuk mengetahui apakah pembaruan meminta lebih.
+    /// Raw permissions, to find out whether an update asks for more.
     wants: Vec<String>,
 }
 
 impl Info {
-    /// Mengambil suara atau gambar tab, misalnya pengeras volume.
+    /// Captures a tab's sound or picture, such as a volume booster.
     pub fn captures(&self) -> bool {
         self.wants.iter().any(|w| w == "tabCapture")
     }
 }
 
 pub enum Msg {
-    /// Mesin web yang lama sudah berhenti; yang baru boleh dinyalakan.
+    /// The old web engine has stopped; the new one may start.
     EngineOff,
-    /// Bookmark (None: tidak terbaca) dan riwayat dari browser lain.
+    /// Bookmarks (None: unreadable) and history from another browser.
     Imported(Option<Vec<crate::store::Bookmark>>, Vec<crate::store::Visit>),
-    /// Logo sebuah situs (nama host) baru saja disimpan.
+    /// The logo of a site (host name) was just saved.
     Icon(String),
     Ready(String, Info),
-    /// Salinan baru dari folder pengembang sudah disiapkan di `<id>.baru`.
+    /// A fresh copy of the developer folder was prepared in `<id>.baru`.
     Fresh(String),
     Failed(String),
 }
@@ -51,7 +53,7 @@ fn valid(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
-/// Id ekstensi bila alamat ini halaman ekstensi di Chrome Web Store.
+/// The extension id when this address is an extension page on the Chrome Web Store.
 pub fn store_id(url: &str) -> Option<&str> {
     let path = url
         .strip_prefix("https://chromewebstore.google.com/")
@@ -64,9 +66,9 @@ pub fn folder(dir: &Path, id: &str) -> PathBuf {
     dir.join("ekstensi").join(id)
 }
 
-/// Id ekstensi bila sebuah unduhan sebenarnya paket CRX dari Chrome Web Store.
-/// Dikenali dari nama berkas `<id>_<versi>.crx` atau dari alamat layanan CRX,
-/// supaya paket ekstensi langsung dipasang, bukan diunduh sebagai berkas (lalu gagal).
+/// The extension id when a download is really a CRX package from the Chrome Web Store. Recognized by the file name
+/// `<id>_<version>.crx` or by the CRX service address, so that an extension is installed directly instead of being
+/// downloaded as a file (and then failing).
 pub fn download_id(uri: &str, file: &str) -> Option<String> {
     let name = file.rsplit(['\\', '/']).next().unwrap_or(file).to_ascii_lowercase();
     let crx = name.ends_with(".crx") || uri.contains("/service/update2/crx") || uri.contains("/crx/blobs/");
@@ -95,7 +97,7 @@ fn varint(b: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// Isian bertipe byte dari satu pesan protobuf: (nomor, isi).
+/// The byte fields of one protobuf message: (number, content).
 fn fields(mut b: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     let mut out = vec![];
     while !b.is_empty() {
@@ -110,13 +112,13 @@ fn fields(mut b: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     Some(out)
 }
 
-/// Id ekstensi dari kunci publiknya, dihitung seperti di Chrome.
+/// The extension id from its public key, computed as in Chrome.
 fn id_of(key: &[u8]) -> String {
     sha256(key)[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
 }
 
-/// Pisahkan paket CRX3 menjadi kunci publik pemiliknya dan arsip ZIP-nya.
-/// Paket yang kuncinya bukan milik `id` ditolak.
+/// Split a CRX3 package into its owner's public key and its ZIP archive. Packages whose key does not belong to `id`
+/// are rejected.
 fn split<'a>(raw: &'a [u8], id: &str) -> Option<(&'a [u8], &'a [u8])> {
     let num = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
     if !raw.starts_with(b"Cr24") || num(4)? != 3 {
@@ -170,7 +172,7 @@ fn json(file: &Path) -> Option<Value> {
     serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)).ok()
 }
 
-/// Teks manifest; `__MSG_nama__` diambil dari folder bahasa ekstensi.
+/// Manifest text; `__MSG_name__` is taken from the extension's language folder.
 fn text(dir: &Path, m: &Value, s: &str) -> String {
     let Some(key) = s.strip_prefix("__MSG_").and_then(|s| s.strip_suffix("__")) else { return s.into() };
     let code = crate::lang::code().replace('-', "_");
@@ -185,7 +187,7 @@ fn text(dir: &Path, m: &Value, s: &str) -> String {
     key.into()
 }
 
-/// Semua nama ekstensi dalam bahasa apa pun yang disediakannya. Mesin web memakai salah satunya.
+/// Every name of the extension, in any language it provides. The web engine uses one of them.
 fn names(dir: &Path, m: &Value) -> Vec<String> {
     let raw = m["name"].as_str().unwrap_or_default();
     let mut out = vec![text(dir, m, raw)];
@@ -202,7 +204,7 @@ fn names(dir: &Path, m: &Value) -> Vec<String> {
     out
 }
 
-/// Berkas di dalam folder ekstensi; alamat yang keluar dari folder itu tidak dipakai.
+/// A file inside the extension folder; addresses that leave the folder are not used.
 fn page(v: &Value) -> String {
     let p = v.as_str().unwrap_or("").trim_start_matches('/');
     if p.contains("..") || p.contains(':') || p.contains('\\') { String::new() } else { p.into() }
@@ -240,7 +242,7 @@ fn access(wants: &[String]) -> Vec<String> {
     out
 }
 
-/// Baca manifest ekstensi yang sudah dibongkar.
+/// Read the manifest of an unpacked extension.
 pub fn read(dir: &Path) -> Result<Info, String> {
     let m = json(&dir.join("manifest.json")).ok_or_else(|| tr("Paket ekstensinya rusak.").to_string())?;
     if m.get("theme").is_some() || m.get("app").is_some() {
@@ -263,6 +265,11 @@ pub fn read(dir: &Path) -> Result<Info, String> {
     });
     let options = page(&m["options_ui"]["page"]);
     let popup = page(&m["action"]["default_popup"]);
+    let newtab = page(&m["chrome_url_overrides"]["newtab"]);
+    let mut access = access(&wants);
+    if !newtab.is_empty() {
+        access.push(tr("Mengganti halaman tab baru").into());
+    }
     Ok(Info {
         name: text(dir, &m, m["name"].as_str().unwrap_or("?")),
         version: m["version"].as_str().unwrap_or("0").into(),
@@ -271,7 +278,8 @@ pub fn read(dir: &Path) -> Result<Info, String> {
         popup,
         options: if options.is_empty() { page(&m["options_page"]) } else { options },
         icon,
-        access: access(&wants),
+        newtab,
+        access,
         worlds: if wants.iter().any(|w| w == "userScripts") { names(dir, &m) } else { Vec::new() },
         wants,
     })
@@ -286,7 +294,7 @@ fn address(id: &str, version: &str, response: &str) -> String {
     )
 }
 
-/// Id ekstensi dari header CRX3 (signed_header_data → crx_id), untuk berkas `.crx` mana pun.
+/// The extension id from the CRX3 header (signed_header_data → crx_id), for any `.crx` file.
 fn header_id(raw: &[u8]) -> Option<String> {
     let num = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
     if !raw.starts_with(b"Cr24") || num(4)? != 3 {
@@ -298,11 +306,11 @@ fn header_id(raw: &[u8]) -> Option<String> {
     (cid.len() == 16).then(|| cid.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect())
 }
 
-/// Siapkan ekstensi dari berkas `.crx` yang dipilih pengguna (bukan dari toko).
-/// Id diambil dari header paket, lalu kuncinya dicocokkan dan paketnya dibongkar.
+/// Prepare an extension from a `.crx` file chosen by the user (not from the store). The id is taken from the
+/// package header, then its key is matched and the package is unpacked.
 pub fn open_file(dir: &Path, file: &Path) -> Result<(String, Info), String> {
     let bad = || tr("Paket ekstensinya rusak.").to_string();
-    // Ukuran dicek dulu supaya berkas raksasa tidak dimuat ke memori.
+    // The size is checked first so that a giant file is not loaded into memory.
     if std::fs::metadata(file).map_err(|e| e.to_string())?.len() > MAX as u64 {
         return Err(bad());
     }
@@ -313,12 +321,13 @@ pub fn open_file(dir: &Path, file: &Path) -> Result<(String, Info), String> {
     Ok((id, info))
 }
 
-/// Catatan folder asal ekstensi pengembang. Letaknya di luar folder ekstensi, supaya isi paket tidak bisa memalsukannya.
+/// Record of a developer extension's source folder. It lives outside the extension folder, so that the package
+/// content cannot forge it.
 fn origin(dir: &Path, id: &str) -> PathBuf {
     dir.join("ekstensi").join(format!("{id}.asal"))
 }
 
-/// Folder asal, bila ekstensi ini dimuat dari folder.
+/// The source folder, when this extension was loaded from a folder.
 pub fn source(dir: &Path, id: &str) -> Option<PathBuf> {
     std::fs::read_to_string(origin(dir, id)).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
@@ -327,7 +336,7 @@ pub fn forget(dir: &Path, id: &str) {
     let _ = std::fs::remove_file(origin(dir, id));
 }
 
-/// Salin folder ekstensi. Tautan dilewati, dan ukurannya dibatasi seperti paket biasa.
+/// Copy an extension folder. Links are skipped, and its size is limited like an ordinary package.
 fn copy(from: &Path, to: &Path, depth: u32, left: &mut u64) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
     let big = || tr("Folder ekstensinya terlalu besar.").to_string();
@@ -351,11 +360,11 @@ fn copy(from: &Path, to: &Path, depth: u32, left: &mut u64) -> Result<(), String
     Ok(())
 }
 
-/// Muat ekstensi yang sedang dikembangkan dari sebuah folder. Madify bekerja dengan salinannya,
-/// jadi berkas pengembangnya tidak pernah diubah. `have`: id yang sudah terpasang.
+/// Load an extension under development from a folder. Madify works with a copy, so the developer's files are never
+/// changed. `have`: ids that are already installed.
 pub fn open_folder(dir: &Path, from: &Path, have: &[String]) -> Result<(String, Info), String> {
     let m = json(&from.join("manifest.json")).ok_or_else(|| tr("Folder ini tidak berisi manifest.json yang bisa dibaca.").to_string())?;
-    // Tanpa kunci sendiri, id-nya dibuat dari letak folder supaya selalu sama.
+    // Without a key of its own, the id is derived from the folder's location so that it is always the same.
     let key = m["key"].as_str().and_then(unb64).unwrap_or_else(|| sha256(from.to_string_lossy().to_lowercase().as_bytes()).to_vec());
     let id = id_of(&key);
     if have.contains(&id) {
@@ -366,7 +375,7 @@ pub fn open_folder(dir: &Path, from: &Path, have: &[String]) -> Result<(String, 
     Ok((id, info))
 }
 
-/// Ambil ulang isi folder pengembang ke `<id>.baru`.
+/// Copy the developer folder to `<id>.baru` again.
 pub fn reload(dir: &Path, id: &str) -> Result<(), String> {
     let from = source(dir, id).ok_or_else(|| tr("Paket ekstensinya rusak.").to_string())?;
     let key = json(&folder(dir, id).join("manifest.json")).and_then(|m| unb64(m["key"].as_str()?)).ok_or_else(|| tr("Paket ekstensinya rusak.").to_string())?;
@@ -374,7 +383,7 @@ pub fn reload(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 fn take(dir: &Path, id: &str, from: &Path, key: &[u8]) -> Result<Info, String> {
-    // Folder data tidak boleh ikut tersalin ke dalam dirinya sendiri.
+    // The data folder must not be copied into itself.
     let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
     if full(dir).starts_with(full(from)) {
         return Err(tr("Folder ekstensinya terlalu besar.").into());
@@ -387,13 +396,13 @@ fn take(dir: &Path, id: &str, from: &Path, key: &[u8]) -> Result<Info, String> {
     out
 }
 
-/// Penyesuai API tab untuk ekstensi. WebView2 tidak menyuntikkan skrip ke halaman ekstensi,
-/// jadi `adapt` menaruhnya di berkas ekstensi itu sendiri.
+/// Tab API adapter for extensions. WebView2 does not inject scripts into extension pages, so `adapt` puts it into
+/// the extension's own files.
 const SHIM: &str = include_str!("../assets/ekstensi.js");
 const WORKER: &str = "madify-latar.js";
 const TAG: &str = "<script src=\"/madify-ekstensi.js\"></script>";
 
-/// Tulis hanya bila isinya berubah; true bila berubah.
+/// Write only when the content changed; true when it did.
 fn put(file: &Path, text: &[u8]) -> std::io::Result<bool> {
     if std::fs::read(file).is_ok_and(|b| b == text) {
         return Ok(false);
@@ -402,7 +411,7 @@ fn put(file: &Path, text: &[u8]) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Halaman dengan penyesuai sebagai skrip pertamanya. None bila tidak perlu diubah.
+/// The page with the adapter as its first script. None when nothing needs changing.
 fn tagged(html: &[u8]) -> Option<Vec<u8>> {
     let low = html.to_ascii_lowercase();
     let find = |w: &str, from: usize| low[from..].windows(w.len()).position(|x| x == w.as_bytes()).map(|n| n + from);
@@ -436,7 +445,7 @@ fn pages(dir: &Path, depth: u8, changed: &mut bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Versi sedikit lebih tinggi: mesin web hanya membaca ulang service worker bila versinya berubah.
+/// A slightly higher version: the web engine only re-reads a service worker when its version changes.
 fn bump(v: &str) -> String {
     let mut n: Vec<u32> = v.split('.').map(|x| x.parse().unwrap_or(0)).collect();
     let full = n.len() >= 4;
@@ -447,7 +456,7 @@ fn bump(v: &str) -> String {
     n.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")
 }
 
-/// Naikkan sedikit versinya, supaya mesin web yang belum menyala nanti tidak memakai service worker lama.
+/// Raise the version slightly, so that a web engine started later does not use the old service worker.
 pub fn nudge(dir: &Path) {
     let file = dir.join("manifest.json");
     if let Some(mut m) = json(&file) {
@@ -456,8 +465,8 @@ pub fn nudge(dir: &Path) {
     }
 }
 
-/// Pasang penyesuai Madify di folder ekstensi. Aman dijalankan berulang kali.
-/// `known`: ekstensinya sudah pernah dimuat mesin web.
+/// Install Madify's adapter in the extension folder. Safe to run repeatedly.
+/// `known`: the web engine has loaded this extension before.
 pub fn adapt(dir: &Path, known: bool) -> std::io::Result<()> {
     let file = dir.join("manifest.json");
     let Some(mut m) = json(&file) else { return Ok(()) };
@@ -471,7 +480,7 @@ pub fn adapt(dir: &Path, known: bool) -> std::io::Result<()> {
     let own = page(&m["background"]["service_worker"]);
     let (base, name) = own.rsplit_once('/').map_or(("", own.as_str()), |(b, n)| (b, n));
     if !own.is_empty() && name != WORKER {
-        // Pembungkusnya di folder yang sama, supaya alamat relatif di dalam kode ekstensi tidak berubah.
+        // The wrapper goes in the same folder, so that relative addresses in the extension's code do not change.
         let url = Value::from(format!("./{}", name.replace('%', "%25").replace('#', "%23").replace('?', "%3F")));
         let code = if m["background"]["type"] == "module" {
             format!("import \"/madify-ekstensi.js\";\nimport {url};\n")
@@ -491,10 +500,10 @@ pub fn adapt(dir: &Path, known: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Izin `activeTab` baru berlaku setelah klik di tombol asli peramban, yang tidak ada di WebView2.
-/// Gantinya akses situs biasa, yang ikut ditampilkan di pertanyaan sebelum memasang.
-/// Akses situs yang baru diminta saat berjalan (`optional_host_permissions`) juga dipindah ke sini,
-/// karena WebView2 tidak punya dialog untuk memberikannya belakangan.
+/// The `activeTab` permission only takes effect after a click on the browser's native button, which WebView2 does
+/// not have. It is replaced by ordinary site access, which is also shown in the question before installing. Site
+/// access that is only requested at run time (`optional_host_permissions`) is moved here too, because WebView2 has
+/// no dialog for granting it later.
 fn widen(m: &mut Value) {
     let later: Vec<Value> = m["optional_host_permissions"].as_array().cloned().unwrap_or_default();
     if !later.is_empty() {
@@ -518,20 +527,20 @@ fn widen(m: &mut Value) {
     }
 }
 
-/// Akses situs tambahannya sudah disetujui saat ekstensi ini dipasang.
+/// The additional site access was already approved when this extension was installed.
 fn agreed(m: &Value) -> bool {
     let list = |k: &str| m[k].as_array().cloned().unwrap_or_default();
     let (later, now) = (list("optional_host_permissions"), list("host_permissions"));
     !later.is_empty() && later.iter().all(|h| now.contains(h))
 }
 
-/// Izin `w` sudah tercakup oleh izin yang dimiliki sekarang.
+/// Permission `w` is already covered by the permissions held now.
 fn covered(have: &[String], w: &String) -> bool {
     have.contains(w) || w.contains("://") && have.iter().any(|h| h == "<all_urls>")
 }
 
-/// Unduh ekstensi dan siapkan di `<id>.baru`. Belum dipasang ke mesin.
-/// Unduhannya lewat HTTPS dari Google, dan kunci di paketnya harus cocok dengan `id`.
+/// Download an extension and prepare it in `<id>.baru`. It is not installed in the engine yet. The download comes
+/// over HTTPS from Google, and the key in the package must match `id`.
 pub fn fetch(dir: &Path, id: &str, wide: bool) -> Result<Info, String> {
     let bad = || tr("Paket ekstensinya rusak.").to_string();
     if !valid(id) {
@@ -545,7 +554,7 @@ pub fn fetch(dir: &Path, id: &str, wide: bool) -> Result<Info, String> {
     unpack(dir, id, key, zip, wide)
 }
 
-/// Folder `<id>.baru` yang kosong.
+/// An empty `<id>.baru` folder.
 fn fresh(dir: &Path, id: &str) -> Result<PathBuf, String> {
     let e = |e: std::io::Error| e.to_string();
     let new = dir.join("ekstensi").join(format!("{id}.baru"));
@@ -556,11 +565,11 @@ fn fresh(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(new)
 }
 
-/// Sesuaikan isi folder yang baru ditulis, lalu baca manifestnya.
+/// Adapt the content of a freshly written folder, then read its manifest.
 fn settle(new: &Path, key: &[u8], wide: bool) -> Result<Info, String> {
     let e = |e: std::io::Error| e.to_string();
     read(new)?;
-    // Dengan kunci aslinya, id ekstensi sama seperti di Chrome.
+    // With its original key, the extension id is the same as in Chrome.
     let file = new.join("manifest.json");
     let mut m = json(&file).unwrap_or_default();
     m["key"] = b64(key).into();
@@ -581,26 +590,26 @@ fn unpack(dir: &Path, id: &str, key: &[u8], zip: &[u8], wide: bool) -> Result<In
     let out = (|| {
         let file = new.join("paket.zip");
         std::fs::write(&file, zip).map_err(e)?;
-        // tar bawaan Windows membaca ZIP dan menolak nama berkas yang keluar dari folder tujuan.
+        // The tar built into Windows reads ZIP and refuses file names that leave the destination folder.
         let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\tar.exe");
         let run = std::process::Command::new(tar).arg("-xf").arg(&file).arg("-C").arg(&new).creation_flags(0x0800_0000).output().map_err(e)?;
         std::fs::remove_file(&file).map_err(e)?;
         if !run.status.success() {
             return Err(tr("Paket ekstensinya rusak.").to_string());
         }
-        // Folder tanda tangan toko tidak diterima mesin untuk ekstensi yang dimuat dari folder.
+        // The engine does not accept the store's signature folder in extensions loaded from a folder.
         let _ = std::fs::remove_dir_all(new.join("_metadata"));
         settle(&new, key, wide)
     })();
     if out.is_err() {
         let _ = std::fs::remove_dir_all(&new);
     } else {
-        forget(dir, id); // dari paket, bukan lagi dari folder pengembang
+        forget(dir, id); // from a package, no longer from a developer folder
     }
     out
 }
 
-/// Pasang folder yang sudah disiapkan. Folder lama baru dihapus setelah penggantinya di tempat.
+/// Install a prepared folder. The old folder is only deleted once its replacement is in place.
 pub fn swap(dir: &Path, id: &str) -> std::io::Result<()> {
     let base = dir.join("ekstensi");
     let (now, new, old) = (base.join(id), base.join(format!("{id}.baru")), base.join(format!("{id}.lama")));
@@ -631,8 +640,8 @@ fn offered(xml: &str) -> Option<&str> {
     (t.contains("status=\"ok\"") && !v.is_empty()).then_some(v)
 }
 
-/// Siapkan versi baru sebuah ekstensi; dipakai saat Madify dibuka berikutnya.
-/// Versi yang meminta izin tambahan tidak dipasang diam-diam.
+/// Prepare a new version of an extension, used the next time Madify opens. Versions that ask for additional
+/// permissions are not installed silently.
 pub fn refresh(dir: &Path, id: &str, now: &Info) {
     let ask = address(id, &format!("%26v%3D{}", now.version), "updatecheck");
     let Ok(raw) = http_max("GET", &ask, "", &[], 1_000_000) else { return };
@@ -640,7 +649,7 @@ pub fn refresh(dir: &Path, id: &str, now: &Info) {
     if offered(&xml).is_none_or(|v| v == now.version) {
         return;
     }
-    // Ekstensi dari versi Madify lama belum disetujui untuk akses pengganti `activeTab`.
+    // Extensions from old Madify versions have not been approved for the access that replaces `activeTab`.
     let wide = now.wants.iter().any(|w| w == "<all_urls>") || json(&folder(dir, id).join("manifest.json")).is_some_and(|m| agreed(&m));
     if fetch(dir, id, wide).is_ok_and(|i| i.wants.iter().any(|w| !covered(&now.wants, w))) {
         discard(dir, id);
@@ -698,7 +707,7 @@ mod tests {
         let (id, info) = open_folder(&dir, &from, &[]).unwrap();
         assert!(valid(&id) && info.name == "Uji");
         assert_eq!(source(&dir, &id), Some(from.clone()));
-        assert_eq!(std::fs::read_to_string(from.join("manifest.json")).unwrap(), raw); // asalnya tidak disentuh
+        assert_eq!(std::fs::read_to_string(from.join("manifest.json")).unwrap(), raw); // the original is untouched
         assert!(!dir.join("ekstensi").join(format!("{id}.baru/.git")).exists());
         assert!(open_folder(&dir, &from, std::slice::from_ref(&id)).is_err());
         swap(&dir, &id).unwrap();
@@ -727,7 +736,7 @@ mod tests {
         manifest(r#"{"manifest_version":3,"version":"1.2","action":{},"background":{"service_worker":"js/a.js"},"permissions":["tabCapture"]}"#);
         std::fs::write(dir.join("js/p.html"), "<!DOCTYPE html><html><HEAD lang=x><script src=a></script>").unwrap();
         adapt(&dir, false).unwrap();
-        adapt(&dir, true).unwrap(); // kedua kali tidak ada yang berubah, versinya pun tidak
+        adapt(&dir, true).unwrap(); // nothing changes the second time, not even the version
         assert_eq!(json(&dir.join("manifest.json")).unwrap()["version"], "1.2");
         assert_eq!(std::fs::read_to_string(dir.join("js/p.html")).unwrap(), format!("<!DOCTYPE html><html><HEAD lang=x>{TAG}<script src=a></script>"));
         assert_eq!(json(&dir.join("manifest.json")).unwrap()["background"]["service_worker"], "js/madify-latar.js");
@@ -764,19 +773,19 @@ mod tests {
     #[test]
     fn unduhan_crx() {
         let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
-        // Nama berkas <id>_<versi>.crx dari panel unduhan (alamat sudah dibuang).
+        // File name <id>_<version>.crx from the download panel (address already removed).
         assert_eq!(
             download_id("permanently-removed.invalid", &format!("C:\\Users\\a\\Downloads\\{id}_62114.crx")),
             Some(id.to_string())
         );
-        // Nama berkas huruf besar dari blob redirect.
+        // Uppercase file name from the blob redirect.
         assert_eq!(download_id("", &format!("{}_2026.crx", id.to_uppercase())), Some(id.to_string()));
-        // Dari alamat layanan CRX langsung.
+        // Directly from the CRX service address.
         assert_eq!(
             download_id(&format!("https://clients2.google.com/service/update2/crx?x=id%3D{id}%26uc"), "berkas"),
             Some(id.to_string())
         );
-        // Unduhan biasa tidak disentuh.
+        // Ordinary downloads are left alone.
         assert_eq!(download_id("https://contoh.com/a.zip", "a.zip"), None);
         assert_eq!(download_id("https://contoh.com/report.pdf", "report.pdf"), None);
     }
@@ -784,7 +793,7 @@ mod tests {
     #[test]
     fn id_dari_berkas() {
         let cid: Vec<u8> = (0u8..16).collect();
-        let mut signed = vec![0x0a, 16u8]; // SignedData: field 1 (crx_id), panjang 16
+        let mut signed = vec![0x0a, 16u8]; // SignedData: field 1 (crx_id), length 16
         signed.extend(&cid);
         let mut head = vec![0x82u8, 0xf1, 0x04]; // tag field 10000, wire type 2
         head.push(signed.len() as u8);

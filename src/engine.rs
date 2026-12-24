@@ -1,5 +1,5 @@
-//! Mesin web: WebView2 bawaan Windows, dikendalikan lewat COM.
-//! Callback di sini tidak pernah menyentuh state aplikasi langsung; semuanya lewat `post`.
+//! The web engine: Windows' built-in WebView2, controlled through COM. Callbacks here never touch the application
+//! state directly; everything goes through `post`.
 use crate::app::{key_to_cmd, post, Ev, ExtEv};
 use crate::gfx::Image;
 use crate::store::{is_blocked, BLOCKED};
@@ -16,9 +16,11 @@ use windows::Win32::System::Threading::*;
 
 thread_local! {
     pub static ADBLOCK: Cell<bool> = const { Cell::new(true) };
-    /// Tema gelap, dan warna latar sebelum halaman pertama tampil.
+    /// Dark theme, and the background color before the first page appears.
     pub static LOOK: Cell<(bool, u32)> = const { Cell::new((true, 0)) };
-    /// Bahasa tujuan terjemahan, dan apakah terjemahan cepat untuk teks pilihan menyala.
+    /// Media waits for the user to touch the page (see `STILL_JS`).
+    pub static STILL: Cell<bool> = const { Cell::new(false) };
+    /// Target language for translation, and whether quick translation of selected text is on.
     static TR_CFG: std::cell::RefCell<(String, bool)> = const { std::cell::RefCell::new((String::new(), false)) };
     static DNS_ON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     pub static BLOCK_COUNT: Cell<u64> = const { Cell::new(0) };
@@ -28,7 +30,7 @@ pub fn set_translate_cfg(lang: &str, quick: bool) {
     TR_CFG.with(|c| *c.borrow_mut() = (lang.into(), quick));
 }
 
-/// Nomor tab untuk jendela kecil ekstensi, yang bukan tab.
+/// Tab number of an extension's small window, which is not a tab.
 pub const POP_ID: u64 = u64::MAX;
 
 pub type Env = ICoreWebView2Environment;
@@ -48,7 +50,7 @@ fn flag(f: impl FnOnce(*mut BOOL) -> Res<()>) -> bool {
     f(&mut b).is_ok() && b.as_bool()
 }
 
-/// Seluruh isi IStream, untuk menyimpan logo situs ke disk.
+/// The entire content of an IStream, for saving site logos to disk.
 pub fn stream_bytes(s: &IStream) -> Vec<u8> {
     let mut out = Vec::new();
     unsafe {
@@ -66,8 +68,8 @@ pub fn stream_bytes(s: &IStream) -> Vec<u8> {
     out
 }
 
-/// Pilihan DNS dibaca mesin dari berkas "Local State" saat menyala, jadi ditulis sebelum itu.
-/// Berkas hanya disentuh bila pilihannya memang berubah dan mesin lama sudah benar-benar berhenti.
+/// The engine reads the DNS choice from its "Local State" file at startup, so it is written before that. The file
+/// is only touched when the choice really changed and the old engine has completely stopped.
 fn write_dns(root: &Path, url: &str) -> bool {
     let file = root.join("Local State");
     let old: Option<serde_json::Value> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -86,7 +88,7 @@ fn write_dns(root: &Path, url: &str) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
-    // Baca ulang: mesin yang baru berhenti bisa saja menulis keadaan terakhirnya.
+    // Read again: an engine that just stopped may have written its last state.
     let mut v: serde_json::Value =
         std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({}));
     let Some(o) = v.as_object_mut() else { return false };
@@ -95,13 +97,13 @@ fn write_dns(root: &Path, url: &str) -> bool {
     std::fs::create_dir_all(root).is_ok() && std::fs::write(&tmp, v.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_ok()
 }
 
-/// Alamat DoH yang dipakai mesin yang sedang menyala.
+/// The DoH address used by the running engine.
 pub fn dns_active() -> String {
     DNS_ON.with(|d| d.borrow().clone())
 }
 
-/// Judul dan keterangan untuk halaman yang gagal dibuka. None bila navigasinya hanya dibatalkan
-/// (misalnya berubah menjadi unduhan) atau situsnya mengirim halaman galatnya sendiri.
+/// Title and explanation for a page that could not be opened. None when the navigation was merely canceled (for
+/// example because it became a download) or the site sent its own error page.
 pub fn why_failed(code: i32) -> Option<(&'static str, &'static str)> {
     match COREWEBVIEW2_WEB_ERROR_STATUS(code) {
         COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => Some(("Alamat ini tidak ditemukan", "Periksa ejaannya, koneksi internet, atau pilihan DNS")),
@@ -121,8 +123,8 @@ pub fn why_failed(code: i32) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// `grab`: id ekstensi yang boleh mengambil suara tab, atau kosong. Mesinnya hanya menerima satu.
-/// `lean`: jangan simpan cache web ke disk.
+/// `grab`: id of the extension allowed to capture tab audio, or empty. The engine accepts only one.
+/// `lean`: do not store the web cache on disk.
 pub fn create_env(dir: &Path, dns: &str, grab: &str, lean: bool) -> Res<()> {
     if write_dns(&dir.join("mesin").join("EBWebView"), dns) {
         DNS_ON.with(|d| *d.borrow_mut() = dns.into());
@@ -130,15 +132,15 @@ pub fn create_env(dir: &Path, dns: &str, grab: &str, lean: bool) -> Res<()> {
     crate::inspeksi::prepare(&dir.join("mesin").join("EBWebView"));
     let opts = CoreWebView2EnvironmentOptions::default();
     unsafe {
-        // Cache disk dibatasi 100 MB; tab dari situs yang sama berbagi satu proses.
-        // BackForwardCache: Kembali/Maju menampilkan halaman yang masih utuh di memori, tanpa memuat ulang.
-        // Dibatasi dua halaman per tab selama tiga menit supaya RAM tetap hemat.
-        // mse-*: potongan video yang sudah diputar disimpan paling banyak 60 MB, bukan 150 MB.
+        // The disk cache is limited to 100 MB; tabs from the same site share one process.
+        // BackForwardCache: Back/Forward shows a page still intact in memory, without reloading. Limited to two
+        // pages per tab for three minutes to keep RAM use low.
+        // mse-*: at most 60 MB of already played video is kept, instead of 150 MB.
         let mut args = "--process-per-site --mse-video-buffer-size-limit-mb=60 --mse-audio-buffer-size-limit-mb=6 --disable-features=msWebOOUI,msPdfOOUI --enable-features=BackForwardCache,BackForwardCacheSize:cache_size/2/foreground_cache_size/2,BackForwardCacheTimeToLiveControl:time_to_live_seconds/180".to_string();
         if let Ok(extra) = std::env::var("MADIFY_ARGS") {
-            args = extra; // untuk membandingkan setelan mesin
+            args = extra; // for comparing engine settings
         }
-        // Ukuran 1 byte: tidak ada yang muat, jadi yang tersisa hanya cache di memori.
+        // A size of 1 byte: nothing fits, so only the memory cache remains.
         args.push_str(if lean { " --disk-cache-size=1 --media-cache-size=1 --disable-gpu-shader-disk-cache" } else { " --disk-cache-size=104857600" });
         if !grab.is_empty() {
             args.push_str(&format!(" --allowlisted-extension-id={grab}"));
@@ -173,7 +175,7 @@ pub fn create_view(env: &Env, hwnd: HWND, id: u64, private: bool) -> Res<()> {
     }
 }
 
-/// Panggil perintah DevTools di halaman, atau di bingkai `session` bila tidak kosong.
+/// Call a DevTools command on the page, or in the frame `session` when it is not empty.
 fn devtools(web: &ICoreWebView2, session: &str, method: &str, args: serde_json::Value, then: impl FnOnce(Option<serde_json::Value>) + 'static) {
     let then = Cell::new(Some(then));
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, r| {
@@ -191,7 +193,7 @@ fn devtools(web: &ICoreWebView2, session: &str, method: &str, args: serde_json::
     };
 }
 
-/// Nama fungsi yang dipakai `assets/skrip.js`.
+/// Name of the function used by `assets/skrip.js`.
 const RUN: &str = "madifyJalan";
 const READY: &str = "https://madify.invalid/siap";
 
@@ -201,14 +203,14 @@ fn bind_scripts(web: &ICoreWebView2, session: &str, names: &[String]) {
     }
 }
 
-/// Kabari kemunculan bingkai dari situs lain di dalam `session`.
+/// Report frames from other sites that appear inside `session`.
 fn watch_frames(web: &ICoreWebView2, session: &str) {
     let args = serde_json::json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{ "type": "iframe" }] });
     devtools(web, session, "Target.setAutoAttach", args, |_| ());
 }
 
-/// Jalankan teks skrip kiriman `assets/skrip.js`: di dunia terpisah pengirimnya, atau di halaman pada bingkai yang sama.
-/// Semuanya terikat pada konteks pengirim, jadi skrip tidak pernah nyasar ke halaman yang dibuka sesudahnya.
+/// Run script text sent by `assets/skrip.js`: in the sender's isolated world, or on the page in the same frame.
+/// Everything is bound to the sender's context, so a script never strays into a page opened afterwards.
 fn run_script(web: &ICoreWebView2, session: String, v: &serde_json::Value) {
     use serde_json::json;
     let (Some(ctx), Some(raw)) = (v["executionContextId"].as_i64().filter(|_| v["name"] == RUN), v["payload"].as_str()) else { return };
@@ -226,7 +228,7 @@ fn run_script(web: &ICoreWebView2, session: String, v: &serde_json::Value) {
     if ask["main"] != true {
         return devtools(web, &session, "Runtime.evaluate", json!({ "expression": code, "contextId": ctx }), reply);
     }
-    // Dari `document` di dunia terpisah ke `document` yang sama di dunia halaman.
+    // From `document` in the isolated world to the same `document` in the page's world.
     let (w, s) = (web.clone(), session.clone());
     devtools(web, &session, "Runtime.evaluate", json!({ "expression": "document", "contextId": ctx }), move |r| {
         let Some(o) = r.and_then(|r| r["result"]["objectId"].as_str().map(String::from)) else { return reply(None) };
@@ -248,13 +250,17 @@ pub struct View {
     ctl: ICoreWebView2Controller,
     web: ICoreWebView2,
     pub suspended: bool,
-    /// Nama ekstensi yang skrip penggunanya sudah bisa dijalankan di tab ini.
+    /// Names of the extensions whose user scripts can already run in this tab.
     armed: Shared,
-    /// Sesi DevTools bingkai dari situs lain, yang hidup di proses sendiri.
+    /// DevTools sessions of frames from other sites, which live in their own process.
     frames: Shared,
-    /// Nomor skrip terjemahan cepat yang terpasang, supaya bisa dicabut.
-    quick: std::rc::Rc<std::cell::RefCell<String>>,
+    /// Number of the installed quick translation script, so that it can be removed.
+    quick: Slot,
+    /// The same, for the script that holds back autoplay.
+    still: Slot,
 }
+
+type Slot = std::rc::Rc<std::cell::RefCell<String>>;
 
 impl Drop for View {
     fn drop(&mut self) {
@@ -267,7 +273,7 @@ impl Drop for View {
 impl View {
     pub fn new(ctl: ICoreWebView2Controller, env: &Env, id: u64) -> Res<Self> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let v = Self { ctl, web, suspended: false, armed: Default::default(), frames: Default::default(), quick: Default::default() };
+        let v = Self { ctl, web, suspended: false, armed: Default::default(), frames: Default::default(), quick: Default::default(), still: Default::default() };
         v.hook(env, id)?;
         let _ = v.identity();
         if id != POP_ID && TR_CFG.with(|c| c.borrow().1) {
@@ -349,10 +355,10 @@ impl View {
                 &NewWindowRequestedEventHandler::create(Box::new(move |_, a| {
                     let Some(a) = a else { return Ok(()) };
                     if !flag(|p| a.IsUserInitiated(p)) {
-                        return a.SetHandled(true); // pop-up tanpa klik: blokir
+                        return a.SetHandled(true); // pop-up without a click: block
                     }
-                    // Jendela berukuran khusus (mis. login Google) butuh window.opener,
-                    // jadi biarkan WebView2 membukanya sebagai jendela sungguhan.
+                    // Windows with a specific size (such as Google sign-in) need window.opener, so let WebView2
+                    // open them as real windows.
                     if a.WindowFeatures().is_ok_and(|f| flag(|p| f.HasSize(p))) {
                         return Ok(());
                     }
@@ -362,6 +368,41 @@ impl View {
                 })),
                 t,
             )?;
+            if let (Ok(w11), Ok(e9), true) = (web.cast::<ICoreWebView2_11>(), env.cast::<ICoreWebView2Environment9>(), id != POP_ID) {
+                w11.add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_, a| {
+                        let Some(a) = a else { return Ok(()) };
+                        let (on, items) = (a.ContextMenuTarget()?, a.MenuItems()?);
+                        let add = |at: u32, label: String, ev: fn(u64, String) -> Ev, text: String| -> Res<()> {
+                            let none = None::<&windows::Win32::System::Com::IStream>;
+                            let it = e9.CreateContextMenuItem(&HSTRING::from(label.replace('&', "&&")), none, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)?;
+                            let pick = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                post(ev(id, text.clone()));
+                                Ok(())
+                            }));
+                            it.add_CustomItemSelected(&pick, &mut 0)?;
+                            items.InsertValueAtIndex(at, &it)
+                        };
+                        let text: String = if flag(|p| on.HasSelection(p)) { read(|p| on.SelectionText(p)).into() } else { String::new() };
+                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !text.is_empty() {
+                            let mut short: String = text.chars().take(30).collect();
+                            if text.chars().count() > 30 {
+                                short.push('…');
+                            }
+                            add(0, crate::lang::trf("Cari “{}” di web", &[&short]), Ev::Search, text.chars().take(500).collect())?;
+                        }
+                        if flag(|p| on.HasLinkUri(p)) {
+                            let url: String = read(|p| on.LinkUri(p)).into();
+                            if url.starts_with("http") {
+                                add(0, crate::lang::tr("Buka tautan di tab latar belakang").into(), Ev::OpenBack, url)?;
+                            }
+                        }
+                        Ok(())
+                    })),
+                    t,
+                )?;
+            }
             web.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                     let mut k = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -392,14 +433,15 @@ impl View {
                     &DownloadStartingEventHandler::create(Box::new(move |_, a| {
                         let Some(a) = a else { return Ok(()) };
                         let op = a.DownloadOperation()?;
-                        // Paket ekstensi (.crx) tidak diunduh sebagai berkas (sering gagal): langsung dipasang.
+                        // Extension packages (.crx) are not downloaded as files (which often fails): they are
+                        // installed directly.
                         let path: String = read(|p| a.ResultFilePath(p)).into();
                         if let Some(cid) = crate::crx::download_id(&dl_url(&op), &path) {
                             a.SetCancel(true)?;
                             post(Ev::InstallCrx(cid));
                             return Ok(());
                         }
-                        a.SetHandled(true)?; // panel bawaan diganti halaman Unduhan
+                        a.SetHandled(true)?; // the built-in panel is replaced by the Downloads page
                         post(Ev::Download(id, 1));
                         post(Ev::DlNew(id, op.clone()));
                         let running = Cell::new(true);
@@ -451,17 +493,22 @@ impl View {
                     t,
                 )?;
             }
-            // Filter per domain dicocokkan di proses mesin, jadi permintaan biasa tidak melambat.
+            // Per-domain filters are matched in the engine process, so ordinary requests are not slowed down.
             for d in BLOCKED {
                 for p in [format!("*://{d}/*"), format!("*://*.{d}/*")] {
                     web.AddWebResourceRequestedFilter(&HSTRING::from(p), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
                 }
             }
-            // Bingkai dari situs lain hanya ikut tercegat lewat pencegat versi baru.
-            let ours = windows::core::w!("https://madify.invalid/*");
-            match web.cast::<ICoreWebView2_22>() {
-                Ok(w) => w.AddWebResourceRequestedFilterWithRequestSourceKinds(ours, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?,
-                Err(_) => web.AddWebResourceRequestedFilter(ours, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
+            // Frames from other sites are only covered by the newer kind of filter.
+            let watch = |pattern: PCWSTR, what| match web.cast::<ICoreWebView2_22>() {
+                Ok(w) => w.AddWebResourceRequestedFilterWithRequestSourceKinds(pattern, what, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL),
+                Err(_) => web.AddWebResourceRequestedFilter(pattern, what),
+            };
+            watch(windows::core::w!("https://madify.invalid/*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            if id != POP_ID {
+                // For the media menu: what `<video>` and `<audio>` load, and playlists loaded by scripts.
+                watch(windows::core::w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA)?;
+                watch(windows::core::w!("*.m3u8*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
             }
             let env = env.clone();
             let (names, frames) = (self.armed.clone(), self.frames.clone());
@@ -472,7 +519,7 @@ impl View {
                     a.ResourceContext(&mut ctx)?;
                     let req = a.Request()?;
                     let names = names.borrow();
-                    // `assets/skrip.js` baru mulai di sebuah bingkai dan butuh fungsinya.
+                    // `assets/skrip.js` has just started in a frame and needs its functions.
                     if !names.is_empty() && read(|p| req.Uri(p)) == READY {
                         if let Some(w) = w {
                             bind_scripts(&w, "", &names);
@@ -493,6 +540,20 @@ impl View {
                         )?;
                         a.SetResponse(&r)?;
                         BLOCK_COUNT.set(BLOCK_COUNT.get() + 1);
+                        return Ok(());
+                    }
+                    let media = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA;
+                    if id != POP_ID && (media || read(|p| req.Uri(p)).contains(".m3u8")) {
+                        let heads = req.Headers()?;
+                        let head = |name| read(|p| heads.GetHeader(name, p));
+                        let mut from = head(windows::core::w!("Referer"));
+                        if from.is_empty() {
+                            from = w.map(|w| read(|p| w.Source(p))).unwrap_or_default();
+                        }
+                        let (origin, ua) = (head(windows::core::w!("Origin")), head(windows::core::w!("User-Agent")));
+                        if let Some(m) = crate::media::classify_request(&read(|p| req.Uri(p)), media, &from, &origin, &ua) {
+                            post(Ev::MediaFound(id, m));
+                        }
                     }
                     Ok(())
                 })),
@@ -504,7 +565,8 @@ impl View {
                         let Some(a) = a else { return Ok(()) };
                         let msg = read(|p| a.WebMessageAsJson(p));
                         if msg.contains("\"__madify_add\"") {
-                            // Id diambil dari alamat tab, bukan dari pesannya: hanya halaman toko yang didengar.
+                            // The id comes from the tab's address, not from the message: only store pages are
+                            // listened to.
                             let at = w.map(|w| read(|p| w.Source(p))).unwrap_or_default();
                             if let Some(ext) = crate::crx::store_id(&at) {
                                 post(Ev::InstallCrx(ext.into()));
@@ -541,15 +603,15 @@ impl View {
         Ok(())
     }
 
-    /// Madify memperkenalkan diri sebagai Madify, bukan Edge: tanda Edg/ dibuang dari user agent
-    /// dan daftar merek (Sec-CH-UA, navigator.userAgentData) diganti.
+    /// Madify introduces itself as Madify, not Edge: the Edg/ token is removed from the user agent and the brand
+    /// list (Sec-CH-UA, navigator.userAgentData) is replaced.
     fn identity(&self) -> Res<()> {
         unsafe {
             let set: ICoreWebView2Settings2 = self.web.Settings()?.cast()?;
-            set.SetIsBuiltInErrorPageEnabled(false)?; // diganti halaman galat Madify
-            // Password-manager bawaan WebView2: tawarkan simpan kredensial & isi otomatis.
-            // Penyimpanannya dienkripsi oleh mesin web (DPAPI) di profil; jendela privat
-            // tetap tidak menyimpan apa pun. if-let agar aman di runtime WebView2 lama.
+            set.SetIsBuiltInErrorPageEnabled(false)?; // replaced by Madify's error page
+            // WebView2's built-in password manager: offer to save credentials and fill them in. Its storage is
+            // encrypted by the web engine (DPAPI) in the profile; private windows still store nothing. if-let
+            // keeps this safe on old WebView2 runtimes.
             if let Ok(s4) = self.web.Settings()?.cast::<ICoreWebView2Settings4>() {
                 let _ = s4.SetIsPasswordAutosaveEnabled(true);
                 let _ = s4.SetIsGeneralAutofillEnabled(true);
@@ -561,9 +623,8 @@ impl View {
             let full = version();
             let full = full.split(' ').next().unwrap_or("").to_string();
             let major = full.split('.').next().unwrap_or("");
-            // "Google Chrome" disertakan supaya situs (termasuk Chrome Web Store) mengenali
-            // Madify sebagai peramban Chromium biasa, bukan Edge atau peramban tak dikenal;
-            // "Madify" tetap ada sebagai identitas aslinya.
+            // "Google Chrome" is included so that sites (the Chrome Web Store among them) recognize Madify as an
+            // ordinary Chromium browser, not as Edge or an unknown browser; "Madify" stays as its real identity.
             let list = |engine: &str, own: &str, other: &str| {
                 serde_json::json!([
                     { "brand": "Chromium", "version": engine },
@@ -573,14 +634,14 @@ impl View {
                 ])
             };
             let me = env!("CARGO_PKG_VERSION");
-            // Bingkai lintas situs berjalan di proses lain yang tidak terjangkau penggantian di bawah.
+            // Cross-site frames run in another process, out of reach of the replacement below.
             let fix = BRANDS_JS.replace("$FULL", me).replace("$MAJOR", me.split('.').next().unwrap_or("1"));
             let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
             self.web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(fix), &done)?;
-            // Chrome Web Store: buang rayuan "pindah ke Chrome" supaya alur Madify yang tampil.
+            // Chrome Web Store: remove the "switch to Chrome" pitches so that Madify's own flow is what shows.
             let d3 = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
             self.web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(STOREFIX), &d3)?;
-            // Pembersih iklan untuk YouTube dan Spotify, bagian dari pemblokir iklan.
+            // Ad cleanup for YouTube and Spotify, part of the ad blocker.
             if ADBLOCK.get() {
                 let d2 = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
                 self.web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(ADCLEAN), &d2)?;
@@ -601,14 +662,14 @@ impl View {
             self.web.CallDevToolsProtocolMethod(windows::core::w!("Emulation.setUserAgentOverride"), &HSTRING::from(meta.to_string()), None)
         }
     }
-    /// Situs yang mendukung mode gelap ikut tema Madify.
+    /// Sites that support dark mode follow Madify's theme.
     pub fn post_msg(&self, json: &str) {
         let _ = unsafe { self.web.PostWebMessageAsJson(&HSTRING::from(json)) };
     }
     fn translate_js() -> String {
         TR_CFG.with(|c| crate::translate::init_js(&c.borrow().0, c.borrow().1, LOOK.get().0))
     }
-    /// Pasang penerjemah di halaman ini bila belum ada, lalu terjemahkan.
+    /// Install the translator on this page if it is not there yet, then translate.
     pub fn translate_page(&self, target: &str) {
         let msg = serde_json::json!({ "__madify_tr": true, "cmd": "translate", "tl": crate::translate::valid_target(target) }).to_string();
         let web = self.web.clone();
@@ -618,22 +679,38 @@ impl View {
     pub fn translate_restore(&self) {
         self.post_msg(r#"{"__madify_tr":true,"cmd":"restore"}"#);
     }
-    /// Pasang ulang skrip terjemahan cepat untuk halaman berikutnya, atau cabut bila dimatikan.
+    /// Reinstall the quick translation script for the next pages, or remove it when turned off.
     fn quick_script(&self) {
-        let old = self.quick.take();
+        self.swap_script(&self.quick, TR_CFG.with(|c| c.borrow().1).then(Self::translate_js), || {});
+    }
+    /// Hold back or release autoplay, starting with the next page.
+    pub fn still_script(&self) {
+        self.swap_script(&self.still, STILL.get().then(|| STILL_JS.to_string()), || {});
+    }
+    /// This tab's first page. When videos are held back, the page waits until the script is registered
+    /// (`Ev::First`), because a page opened earlier would not be held.
+    pub fn first(&self, id: u64, url: &str) {
+        if !STILL.get() || !self.swap_script(&self.still, Some(STILL_JS.to_string()), move || post(Ev::First(id))) {
+            self.go(url);
+        }
+    }
+    /// Replace the startup script whose number is recorded in `slot`. `then` is called once the script is
+    /// registered; returns false when there was nothing to register.
+    fn swap_script(&self, slot: &Slot, js: Option<String>, then: impl Fn() + 'static) -> bool {
+        let old = slot.take();
         if !old.is_empty() {
             let _ = unsafe { self.web.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old)) };
         }
-        if TR_CFG.with(|c| c.borrow().1) {
-            let slot = self.quick.clone();
-            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
-                slot.replace(id);
-                Ok(())
-            }));
-            let _ = unsafe { self.web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(Self::translate_js()), &done) };
-        }
+        let Some(js) = js else { return false };
+        let slot = slot.clone();
+        let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
+            slot.replace(id);
+            then();
+            Ok(())
+        }));
+        unsafe { self.web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &done) }.is_ok()
     }
-    /// Bahasa tujuan, tema, atau terjemahan cepat berganti: berlaku juga di halaman yang sedang terbuka.
+    /// The target language, theme, or quick translation changed: apply it to the open page as well.
     pub fn translate_cfg(&self) {
         self.quick_script();
         let (tl, quick) = TR_CFG.with(|c| c.borrow().clone());
@@ -650,14 +727,22 @@ impl View {
             let _ = unsafe { p.SetPreferredColorScheme(v) };
         }
     }
-    /// Warna di balik halaman yang belum tergambar.
+    /// Destination folder for downloads. When the folder no longer exists, fall back to Downloads.
+    pub fn download_dir(&self, dir: &str) {
+        let own = std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default();
+        let dir = if std::path::Path::new(dir).is_dir() { dir } else { &own };
+        if let Ok(p) = self.web.cast::<ICoreWebView2_13>().and_then(|w| unsafe { w.Profile() }) {
+            let _ = unsafe { p.SetDefaultDownloadFolderPath(&HSTRING::from(dir)) };
+        }
+    }
+    /// Color behind a page that has not been painted yet.
     pub fn paper(&self, rgb: u32) {
         if let Ok(c) = self.ctl.cast::<ICoreWebView2Controller2>() {
             let v = COREWEBVIEW2_COLOR { A: 255, R: (rgb >> 16) as u8, G: (rgb >> 8) as u8, B: rgb as u8 };
             let _ = unsafe { c.SetDefaultBackgroundColor(v) };
         }
     }
-    /// Proses utama mesin web, untuk menunggu mesinnya benar-benar berhenti.
+    /// The web engine's main process, for waiting until the engine has really stopped.
     pub fn process(&self) -> u32 {
         let mut pid = 0;
         let _ = unsafe { self.web.BrowserProcessId(&mut pid) };
@@ -707,7 +792,7 @@ impl View {
             let _ = w.SetMemoryUsageTargetLevel(level);
         }
     }
-    /// Bekukan skrip dan timer halaman, lalu minta mesin melepas memori.
+    /// Freeze the page's scripts and timers, then ask the engine to release memory.
     pub fn suspend(&mut self) {
         unsafe {
             if let Ok(w) = self.web.cast::<ICoreWebView2_3>() {
@@ -717,8 +802,8 @@ impl View {
             self.memory(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
         }
     }
-    /// Buang sisa memori skrip yang menumpuk selama halaman dimuat. Mesin web menundanya cukup lama;
-    /// di YouTube sisanya sekitar 60 MB.
+    /// Discard script memory left over from loading the page. The web engine puts this off for quite a while; on
+    /// YouTube the leftovers are about 60 MB.
     pub fn tidy(&self) {
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         let _ = unsafe { self.web.CallDevToolsProtocolMethod(windows::core::w!("HeapProfiler.collectGarbage"), windows::core::w!("{}"), &done) };
@@ -745,8 +830,8 @@ impl View {
             let _ = unsafe { w.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) };
         }
     }
-    /// Samakan ekstensi yang dimuat mesin dengan daftar (id, folder, nyala, dihapus).
-    /// Ekstensi yang tidak ada di daftar tidak disentuh: itu bawaan mesin.
+    /// Match the extensions loaded in the engine with the list (id, folder, on, removed). Extensions that are not
+    /// on the list are left alone: they belong to the engine.
     pub fn sync_exts(&self, want: Vec<(String, PathBuf, bool, bool)>) {
         let Ok(p) = self.web.cast::<ICoreWebView2_13>().and_then(|w| unsafe { w.Profile() }).and_then(|p| p.cast::<ICoreWebView2Profile7>()) else {
             return;
@@ -798,7 +883,7 @@ impl View {
         }));
         let _ = unsafe { p.GetBrowserExtensions(&done) };
     }
-    /// Muat ulang ekstensi yang isi foldernya baru diganti. `quiet`: hanya kabarkan kegagalan.
+    /// Reload an extension whose folder content was just replaced. `quiet`: only report failures.
     pub fn reload_ext(&self, id: String, dir: &std::path::Path, on: bool, quiet: bool) {
         let r = self.web.cast::<ICoreWebView2_13>().and_then(|w| unsafe { w.Profile() }).and_then(|p| p.cast::<ICoreWebView2Profile7>()).and_then(|p| {
             let key = id.clone();
@@ -817,8 +902,8 @@ impl View {
             post(Ev::Ext(ExtEv::Reloaded(id, Err(e))));
         }
     }
-    /// Beri dunia terpisah milik ekstensi `names` sebuah fungsi untuk menjalankan teks skrip.
-    /// Halaman web dan ekstensi lain tidak melihat fungsi ini.
+    /// Give the isolated worlds of the extensions in `names` a function for running script text. Web pages and
+    /// other extensions do not see this function.
     pub fn arm_scripts(&self, names: &[String]) {
         let first = self.armed.borrow().is_empty();
         let new: Vec<String> = names.iter().filter(|n| !self.armed.borrow().contains(n)).cloned().collect();
@@ -848,7 +933,7 @@ impl View {
                 })),
                 &mut t,
             )?;
-            // Bingkai dari situs lain hidup di proses sendiri, jadi disiapkan satu per satu saat muncul.
+            // Frames from other sites live in their own process, so they are prepared one by one as they appear.
             let (names, frames) = (self.armed.clone(), self.frames.clone());
             let sub = self.web.GetDevToolsProtocolEventReceiver(windows::core::w!("Target.attachedToTarget"))?;
             sub.add_DevToolsProtocolEventReceived(
@@ -881,7 +966,7 @@ impl View {
         Ok(())
     }
 
-    /// Ukur isi halaman ekstensi setelah `wait` milidetik.
+    /// Measure an extension page's content after `wait` milliseconds.
     pub fn measure(&self, wait: u32) {
         let js = format!(
             "new Promise(r=>setTimeout(()=>{{const b=document.body,s=getComputedStyle(b),n=x=>parseFloat(x)||0;\
@@ -899,7 +984,7 @@ impl View {
         }));
         let _ = unsafe { self.web.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"), &HSTRING::from(ask.to_string()), &done) };
     }
-    /// Pindahkan video di halaman ke jendela kecil yang selalu di atas, atau kembalikan.
+    /// Move the page's video to a small always-on-top window, or bring it back.
     pub fn pip(&self, id: u64) {
         let ask = serde_json::json!({ "expression": PIP_JS, "userGesture": true, "awaitPromise": true, "returnByValue": true });
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, r| {
@@ -909,12 +994,53 @@ impl View {
         }));
         let _ = unsafe { self.web.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"), &HSTRING::from(ask.to_string()), &done) };
     }
-    /// Mode Baca: menyederhanakan halaman jadi kolom artikel yang bersih, atau mengembalikannya.
+    /// Reader Mode: reduce the page to a clean article column, or restore it.
     pub fn reader(&self, dark: bool) {
         let js = READER_JS.replace("__DARK__", if dark { "1" } else { "0" });
         let ask = serde_json::json!({ "expression": js, "userGesture": true, "returnByValue": true });
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         let _ = unsafe { self.web.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"), &HSTRING::from(ask.to_string()), &done) };
+    }
+    /// Ask whether this page is a long read that suits Reader Mode.
+    pub fn ask_readable(&self, id: u64) {
+        // Not ExecuteScript: WebView2 counts that as a user gesture, which would let the site play sound.
+        let ask = serde_json::json!({ "expression": READABLE_JS, "returnByValue": true });
+        devtools(&self.web, "", "Runtime.evaluate", ask, move |r| {
+            post(Ev::Readable(id, r.is_some_and(|r| r["result"]["value"] == true)));
+        });
+    }
+    /// Ask the page which videos and sounds it contains.
+    pub fn ask_media(&self, id: u64) {
+        let ask = serde_json::json!({ "expression": crate::media::PAGE_JS, "returnByValue": true });
+        devtools(&self.web, "", "Runtime.evaluate", ask, move |r| {
+            post(Ev::MediaPage(id, r.map(|mut r| r["result"]["value"].take()).unwrap_or_default()));
+        });
+    }
+    /// Cookies this tab would send to `url`, as a `Cookie` header.
+    pub fn cookies_for(&self, url: &str, done: impl FnOnce(String) + 'static) {
+        let done = std::rc::Rc::new(Cell::new(Some(done)));
+        let once = done.clone();
+        let answer = GetCookiesCompletedHandler::create(Box::new(move |_, list| {
+            let mut out = Vec::new();
+            if let Some(list) = list {
+                let mut n = 0;
+                unsafe { list.Count(&mut n)? };
+                for i in 0..n {
+                    let c = unsafe { list.GetValueAtIndex(i)? };
+                    out.push(format!("{}={}", read(|p| unsafe { c.Name(p) }), read(|p| unsafe { c.Value(p) })));
+                }
+            }
+            if let Some(f) = once.take() {
+                f(out.join("; "));
+            }
+            Ok(())
+        }));
+        let sent = self.web.cast::<ICoreWebView2_2>().and_then(|w| unsafe { w.CookieManager()?.GetCookies(&HSTRING::from(url), &answer) });
+        if sent.is_err() {
+            if let Some(f) = done.take() {
+                f(String::new());
+            }
+        }
     }
     pub fn zoom_now(&self) -> f64 {
         let mut z = 1.0;
@@ -931,7 +1057,17 @@ impl View {
     }
 }
 
-/// Video yang sedang diputar didahulukan, lalu yang paling besar. Bingkai dari situs lain tidak terjangkau.
+/// A playing video comes first, then the largest one. Frames from other sites are out of reach.
+const READABLE_JS: &str = r#"(()=>{let n=0;for(const p of document.querySelectorAll('p,pre')){const l=(p.textContent||'').trim().length;if(l<140||p.closest('li')||!p.offsetHeight)continue;n+=Math.sqrt(l-140);if(n>20)return true;}return false;})()"#;
+
+/// Hold media until the user touches the page: `play()` is rejected, like Chrome's rule for video with sound, and
+/// media started by the `autoplay` attribute is paused at once.
+const STILL_JS: &str = r#"(()=>{let on=false;const ok=()=>on||(on=!!navigator.userActivation&&navigator.userActivation.isActive);
+for(const n of ['pointerdown','pointerup','keydown'])addEventListener(n,e=>{if(e.isTrusted&&e.key!=='Escape')on=true;},true);
+const P=HTMLMediaElement.prototype,real=P.play;
+P.play=function play(){return ok()?real.apply(this,arguments):Promise.reject(new DOMException("play() failed because the user didn't interact with the document first.",'NotAllowedError'));};
+document.addEventListener('play',e=>{if(!ok()&&e.target instanceof HTMLMediaElement)e.target.pause();},true);})()"#;
+
 const READER_JS: &str = r#"(()=>{try{const ID='__madify_reader__';
 const old=document.getElementById(ID);
 if(old){old.remove();document.documentElement.style.overflow='';return 'off';}
@@ -967,10 +1103,10 @@ const v=all.filter(v=>v.readyState>0).sort((a,b)=>(a.paused-b.paused)||size(b)-s
 if(!v)return 'none';v.disablePictureInPicture=false;
 try{await v.requestPictureInPicture();return 'on'}catch(e){return String(e)}})()"#;
 
-/// Pemblokir iklan sisi halaman, gaya Brave: sembunyikan unit iklan umum di SEMUA situs, dan di
-/// YouTube buang iklan video dari respons player API (adPlacements/adSlots/playerAds) sebelum
-/// pemutar membacanya, lalu lewati sisa iklan yang sempat muncul. Iklan audio Spotify tidak bisa
-/// dihapus dari sini karena bercampur dengan lagu di saluran yang sama; slot iklannya disembunyikan.
+/// The page side of the ad blocker, Brave style: hide common ad units on EVERY site, and on YouTube remove video
+/// ads from the player API response (adPlacements/adSlots/playerAds) before the player reads it, then skip any ad
+/// that still slipped through. Spotify audio ads cannot be removed from here because they are mixed with the music
+/// in the same channel; its ad slots are hidden.
 const ADCLEAN: &str = r#"(()=>{try{
 var h=location.hostname,yt=/(^|\.)youtube(-nocookie)?\.com$/.test(h),sp=/(^|\.)spotify\.com$/.test(h);
 if(yt){
@@ -986,7 +1122,7 @@ if(sp){
 var css='ins.adsbygoogle,.adsbygoogle,[data-ad-client],[data-ad-slot],[id^="google_ads_"],[id^="div-gpt-ad"],[id^="gpt-"],iframe[src*="googlesyndication"],iframe[src*="doubleclick"],iframe[src*="adservice"],iframe[src*="/ads/"],.ad-banner,.ad-container,.ad-wrapper,.ad-slot,.adslot,.advertisement,[class*="sponsored-"]{display:none!important}';
 if(yt)css+=' .video-ads,.ytp-ad-module,.ytp-ad-overlay-container,.ytp-ad-image-overlay,.ytp-ad-player-overlay,.ytp-ad-player-overlay-layout,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,#player-ads,ytmusic-mealbar-promo-renderer,ytd-ad-inline-playback-meta-block{display:none!important}';
 if(sp)css+=' [data-testid="ad-slot-container"],[data-testid="hpto-container"],.ad-container,[aria-label="Advertisement"]{display:none!important}';
-// Lembar gaya terpasang sebelum halaman mulai digambar, jadi tidak ada hitung ulang tata letak belakangan.
+// The style sheet is in place before the page is first painted, so the layout is not recomputed later.
 var sheet=null;try{sheet=new CSSStyleSheet();sheet.replaceSync(css);}catch(e){sheet=null;}
 var mount=function(){try{if(sheet){var l=document.adoptedStyleSheets;if(l.indexOf(sheet)<0)document.adoptedStyleSheets=[].concat(Array.from(l),sheet);return;}}catch(e){}
 try{var root=document.head||document.documentElement;if(!root||document.getElementById("mad-ad-css"))return;var s=document.createElement("style");s.id="mad-ad-css";s.textContent=css;root.appendChild(s);}catch(e){}};
@@ -1012,13 +1148,13 @@ w=o=>{if(o.brands)o.brands=f(o.brands,'$MAJOR');if(o.fullVersionList)o.fullVersi
 Object.defineProperty(P,'brands',{...g,get(){return f(g.get.call(this),'$MAJOR')}});
 P.getHighEntropyValues=function(x){return h.call(this,x).then(w)};P.toJSON=function(){return w(j.call(this))}})()"#;
 
-/// Di Chrome Web Store, Google menyodorkan spanduk "Switch to Chrome", popup promo, dan tombol
-/// "Add to Chrome" ke peramban non-Chrome. Madify punya tombol "Pasang di Madify" sendiri di kotak
-/// alamat, jadi semua rayuan itu disembunyikan agar halaman toko bersih dan identitas tetap Madify.
+/// On the Chrome Web Store, Google shows a "Switch to Chrome" banner, promo popups, and an "Add to Chrome" button
+/// to non-Chrome browsers. Madify has its own "Install in Madify" button in the address box, so all of those are
+/// hidden to keep the store page clean and the identity Madify's.
 const STOREFIX: &str = r#"(()=>{try{
 if(!/(^|\.)chromewebstore\.google\.com$/.test(location.hostname))return;
-// Tombol "Tambahkan ke Chrome", dalam bahasa apa pun, membuka pemasangan Madify. Tanpa ini mesin web
-// menampilkan dialognya sendiri yang bertuliskan Microsoft Edge.
+// The "Add to Chrome" button, in any language, opens Madify's installation. Without this the web engine
+// shows its own dialog, which says Microsoft Edge.
 addEventListener('click',e=>{
   const b=e.target.closest&&e.target.closest('button,[role=button]');
   if(!b||!/chrome/i.test(b.innerText||'')||!/\/detail\//.test(location.pathname)||!window.chrome||!chrome.webview)return;
@@ -1043,7 +1179,7 @@ let q=false; const run=()=>{q=false;go()};
 new MutationObserver(()=>{if(!q){q=true;requestAnimationFrame(run)}}).observe(document.documentElement,{childList:true,subtree:true});
 }catch(e){}})()"#;
 
-/// Nomor versi Windows seperti yang dilaporkan browser Chromium.
+/// Windows version number as reported by Chromium browsers.
 fn platform_version() -> &'static str {
     let mut v = windows::Win32::System::SystemInformation::OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32,
@@ -1073,14 +1209,14 @@ pub struct DlRead {
     pub end: Option<DlEnd>,
 }
 
-/// Keadaan unduhan saat ini, langsung dari mesin.
+/// Current state of a download, straight from the engine.
 pub fn dl_read(op: &ICoreWebView2DownloadOperation) -> DlRead {
     let (mut got, mut total) = (0, 0);
     let (mut st, mut why) = (COREWEBVIEW2_DOWNLOAD_STATE::default(), COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default());
     unsafe {
         let _ = op.BytesReceived(&mut got);
         let _ = op.TotalBytesToReceive(&mut total);
-        // Tab asalnya sudah tidak ada: jangan dibaca sebagai "masih berjalan".
+        // The tab it came from is gone: do not read this as "still running".
         if op.State(&mut st).is_err() {
             st = COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED;
             why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN;
@@ -1122,20 +1258,20 @@ pub fn dl_can_resume(op: &ICoreWebView2DownloadOperation) -> bool {
     flag(|p| unsafe { op.CanResume(p) })
 }
 
-/// Versi WebView2 yang terpasang.
+/// The installed WebView2 version.
 pub fn version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| read(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) }))
 }
 
-/// Apakah mesin web untuk folder data ini sedang menyala, di jendela mana pun.
-/// Berkas kuncinya dibuka eksklusif dan hilang sendiri saat mesinnya berhenti.
+/// Whether the web engine for this data folder is running, in any window. Its lock file is opened exclusively and
+/// disappears by itself when the engine stops.
 pub fn running(dir: &Path) -> bool {
     let lock = dir.join("mesin").join("EBWebView").join("lockfile");
     lock.exists() && std::fs::OpenOptions::new().write(true).open(lock).is_err()
 }
 
-/// Tunggu sebuah proses selesai, paling lama `ms` milidetik.
+/// Wait for a process to finish, for at most `ms` milliseconds.
 pub fn wait_exit(pid: u32, ms: u32) {
     use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
     if pid == 0 {
@@ -1162,7 +1298,7 @@ fn private_bytes(pid: u32) -> Option<u64> {
     }
 }
 
-/// Nama proses dan memori privatnya (angka yang sama dengan kolom Memory di Task Manager).
+/// Process names and their private memory (the same number as the Memory column in Task Manager).
 pub fn memory_report(env: Option<&Env>) -> Vec<(String, u64)> {
     let mut out = vec![("Aplikasi Madify (Rust)".to_string(), private_bytes(std::process::id()).unwrap_or(0))];
     let Some(list) = env

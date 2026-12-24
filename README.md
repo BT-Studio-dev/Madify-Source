@@ -23,7 +23,7 @@ You need [Rust](https://rustup.rs/) with the MSVC toolchain on 64-bit Windows.
 .\build.ps1 -Test
 ```
 
-This runs the tests and writes `Madify.exe`, `Madify-Setup.exe`, and `Madify-Portable.zip` to `dist\`. Drop `-Test` to skip the tests. To build just the browser binary:
+This runs the tests and writes `Madify.exe`, `Madify-Setup.exe`, and `Madify-Portable.zip` to `dist\`. Drop `-Test` to skip the tests. The portable zip also contains this source code, in `Madify\source`, without the screenshots; `build.ps1` works from there too. To build just the browser binary:
 
 ```powershell
 cargo build --release -p madify
@@ -39,11 +39,11 @@ cargo build --release -p madify
 | `src/translate.rs` | Page translator and quick translate, contributed by [PhamTriHien](https://github.com/PhamTriHien) |
 | `src/google.rs`, `src/sync.rs` | Optional Google sign-in (OAuth) and sync |
 | `setup/` | The installer and uninstaller (one self-drawn exe) |
-| `assets/` | Icon, logo, and `lang.txt` (the five-language string table) |
+| `assets/` | Icon, logo, and `lang.txt` (the six-language string table) |
 | `store/` | Microsoft Store packaging |
 | `build.ps1` | Builds the browser, the installer, and the portable zip into `dist\` |
 
-Interface strings are keyed in Indonesian in the code and translated in `assets/lang.txt` as `id|en|es|zh|ar`. The tests check that every key is present in all five languages.
+Interface strings are keyed in Indonesian in the code and translated in `assets/lang.txt` as `id|en|es|zh|ar|vi`. The tests check that every key is present in all six languages.
 
 ## Contributing
 
@@ -54,7 +54,7 @@ Contributions are welcome — bug fixes, features, translations, and documentati
 3. Run `.\build.ps1 -Test` and make sure the tests pass.
 4. Open a pull request describing what changed and why.
 
-Please keep the code style consistent with what is already there. By contributing you agree that your contribution is licensed under the project's MIT license.
+Please keep the code style consistent with what is already there. Contributors agree to the [Contributor License Agreement](CLA.md) with a comment in their first pull request.
 
 ## Google sign-in (optional)
 
@@ -62,6 +62,6 @@ Google sign-in needs a `google.json` OAuth client file from Google Cloud. It is 
 
 ## License
 
-[MIT](LICENSE) © 2026 madriztra.
+[MIT](LICENSE) © 2026 madriztra. The [CLA](CLA.md) applies to contributors only.
 
 Madify renders pages with Microsoft WebView2, which is made by Microsoft and governed by Microsoft's own terms.

@@ -14,7 +14,7 @@ fn sumber_rilis() {
     assert_eq!(trusted, "https://github.com/madriztra/Madify/releases/download/");
 }
 
-/// Server tiruan menggantikan GitHub: sidik cocok diterima, sidik salah dan alamat asing ditolak.
+/// A fake server replaces GitHub: a matching digest is accepted, a wrong digest or foreign address is rejected.
 #[test]
 fn unduh_dan_cocokkan_sidik() {
     let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

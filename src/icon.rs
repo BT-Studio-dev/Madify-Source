@@ -1,5 +1,5 @@
-//! Logo situs untuk bookmark yang belum pernah dibuka di Madify.
-//! Diambil langsung dari situsnya sendiri, tanpa layanan perantara yang bisa melihat isi bookmark.
+//! Site logos for bookmarks that have never been opened in Madify. Fetched directly from the site itself, without a
+//! middleman service that could see the bookmarks.
 
 use crate::engine::stream_bytes;
 use crate::google::http_max;
@@ -14,14 +14,14 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 const SIDE: u32 = 64;
 const DAY: u64 = 24 * 3600;
 
-/// Belum ada, atau sudah cukup lama untuk dicek lagi. Berkas kosong menandai situs yang tidak memberi logo.
+/// Missing, or old enough to be checked again. An empty file marks a site that provides no logo.
 pub fn stale(dir: &Path, host: &str) -> bool {
     let Ok(m) = std::fs::metadata(icon_file(dir, host)) else { return true };
     let days = if m.len() == 0 { 3 } else { 30 };
     m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(days * DAY))
 }
 
-/// Ambil logo situs `url` dan simpan. `true` bila ada logo baru.
+/// Fetch the logo of the site `url` and save it. `true` when there is a new logo.
 pub fn fetch(dir: &Path, url: &str) -> bool {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let file = icon_file(dir, host_of(url));
@@ -31,7 +31,8 @@ pub fn fetch(dir: &Path, url: &str) -> bool {
             std::fs::write(&tmp, png).is_ok() && std::fs::rename(&tmp, &file).is_ok()
         }
         None => {
-            // Logo lama lebih baik daripada tidak ada; yang belum punya ditandai supaya tidak ditanya terus.
+            // An old logo is better than none; sites without one are marked so that they are not asked over and
+            // over.
             if std::fs::metadata(&file).map_or(true, |m| m.len() == 0) {
                 let _ = std::fs::write(&file, []);
             }
@@ -59,7 +60,7 @@ fn find(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Alamat logo yang disebut halaman, yang paling pas ukurannya di depan.
+/// Logo addresses mentioned by the page, with the best fitting size first.
 fn links(html: &str, root: &str) -> Vec<String> {
     let mut out: Vec<(u32, String)> = Vec::new();
     for tag in html.split('<').filter(|t| t.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("link ") || n.eq_ignore_ascii_case("link\n"))) {
@@ -74,11 +75,11 @@ fn links(html: &str, root: &str) -> Vec<String> {
             h if h.starts_with("https://") || h.starts_with("http://") => href,
             h if h.starts_with("//") => format!("{}:{h}", root.split(':').next().unwrap_or("https")),
             h if h.starts_with('/') => format!("{root}{h}"),
-            h if h.contains(':') => continue, // data: dan sejenisnya
+            h if h.contains(':') => continue, // data: and the like
             h => format!("{root}/{h}"),
         };
         let size = attr(tag, "sizes").split(['x', 'X']).next().and_then(|n| n.trim().parse().ok()).unwrap_or(if touch { 180 } else { 16 });
-        // Ikon biasa didahulukan: ikon sentuh sering berlatar penuh.
+        // Regular icons go first: touch icons often have a solid background.
         let rank = if size >= 32 { size + if touch { 10_000 } else { 0 } } else { 20_000 - size.min(31) };
         out.push((rank, full));
     }
@@ -100,7 +101,7 @@ fn attr(tag: &str, name: &str) -> String {
     String::new()
 }
 
-/// Baca gambar format apa pun yang dikenal Windows, pilih ukuran terbaik, lalu jadikan PNG kecil.
+/// Read an image in any format Windows knows, pick the best size, and turn it into a small PNG.
 fn png(raw: &[u8]) -> Option<(u32, Vec<u8>)> {
     if raw.len() < 16 {
         return None;

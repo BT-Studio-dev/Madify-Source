@@ -1,28 +1,27 @@
 fn main() {
-    // Client ID Google (opsional) ditanam bila google.json ada di folder ini.
+    // The Google Client ID (optional) is embedded when google.json exists in this folder.
     println!("cargo:rerun-if-changed=google.json");
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("google.json");
     std::fs::write(out, std::fs::read("google.json").unwrap_or_default()).unwrap();
     println!("cargo:rerun-if-changed=assets/madify.ico");
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/madify.ico");
-    // Metadata PE lengkap: peramban antivirus lebih jarang salah-tandai berkas yang
-    // identitasnya jelas (nama perusahaan, hak cipta, versi) ketimbang berkas kosong.
+    // Complete PE metadata: antivirus programs misjudge a file with a clear identity (company name, copyright,
+    // version) less often than one without.
     res.set("ProductName", "Madify");
     res.set("FileDescription", "Madify Browser");
     res.set("CompanyName", "Madriztra");
-    res.set("LegalCopyright", "Copyright (C) 2026 Madriztra. Lisensi MIT.");
+    res.set("LegalCopyright", "Copyright (C) 2026 Madriztra. MIT License.");
     res.set("OriginalFilename", "Madify.exe");
-    // Manifest aplikasi: asInvoker (tanpa minta admin) + daftar OS yang didukung.
-    // Tidak menyetel dpiAware di sini; DPI tetap diatur lewat kode (main.rs) agar
-    // perilaku penskalaan tidak berubah.
+    // Application manifest: asInvoker (no admin prompt) plus the list of supported Windows versions. dpiAware is
+    // not set here; DPI is still handled in code (main.rs) so that scaling behavior does not change.
     res.set_manifest(MANIFEST);
     res.compile().expect("gagal menanam resource ke exe");
 }
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Madriztra.Madify" version="1.2.0.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="Madriztra.Madify" version="1.2.1.0" processorArchitecture="*"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
     <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
   </requestedPrivileges></security></trustInfo>

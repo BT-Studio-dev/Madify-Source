@@ -1,4 +1,4 @@
-//! Ekstensi di aplikasi: daftar, tombol di toolbar, jendela kecil, dan halaman Ekstensi.
+//! Extensions in the application: the list, toolbar buttons, small windows, and the Extensions page.
 use super::ui::*;
 use super::*;
 use crate::crx::{self, Info};
@@ -13,13 +13,13 @@ fn yes() -> bool {
 struct Saved {
     id: String,
     on: bool,
-    /// Sudah dihapus pengguna, tetapi mesin web belum sempat melepasnya.
+    /// Removed by the user, but the web engine has not had the chance to unload it.
     #[serde(default)]
     gone: bool,
-    /// Ikonnya tampil di toolbar atas. Ekstensi lama (tanpa field ini) ikut tampil.
+    /// Its icon shows on the toolbar. Old extensions (without this field) are shown as well.
     #[serde(default = "yes")]
     pin: bool,
-    /// Lihat `Ext::stale`. Disimpan supaya tidak hilang bila Madify ditutup sebelum ada situs dibuka.
+    /// See `Ext::stale`. Saved so that it is not lost when Madify closes before any site is opened.
     #[serde(default)]
     stale: bool,
 }
@@ -31,18 +31,18 @@ pub struct Ext {
     pub(super) pin: bool,
     pub(super) info: Info,
     icon: Option<Image>,
-    /// Dimuat dari folder pengembang, jadi bisa dimuat ulang.
+    /// Loaded from a developer folder, so it can be reloaded.
     dev: bool,
-    /// Isi foldernya sudah diganti, tetapi mesin web belum memuatnya lagi.
+    /// Its folder content was replaced, but the web engine has not loaded it again yet.
     stale: bool,
 }
 
-/// Jendela kecil milik tombol ekstensi.
+/// The small window that belongs to an extension button.
 pub struct ExtPop {
     hwnd: HWND,
     url: String,
     view: Option<View>,
-    right: i32,
+    edge: i32,
     top: i32,
 }
 
@@ -59,13 +59,13 @@ pub(super) const INSTALL: u8 = 3;
 pub(super) const SHOP: u8 = 4;
 pub(super) const PUZZLE: u8 = 5;
 pub(super) const OPTIONS: u8 = 6;
-/// Klik ikon ekstensi di toolbar: buka jendela kecilnya.
+/// Click on an extension icon on the toolbar: open its small window.
 pub(super) const OPEN: u8 = 7;
-/// Sematkan / lepas ikon ekstensi dari toolbar.
+/// Pin an extension icon to the toolbar, or unpin it.
 pub(super) const PIN: u8 = 8;
-/// Pasang dari berkas `.crx` di komputer.
+/// Install from a `.crx` file on the computer.
 pub(super) const LOAD: u8 = 9;
-/// Ambil ulang ekstensi dari folder pengembangnya.
+/// Copy an extension from its developer folder again.
 pub(super) const RELOAD: u8 = 10;
 
 impl App {
@@ -75,7 +75,7 @@ impl App {
         }
         let list: Vec<Saved> = load(&self.dir, "ekstensi.json").unwrap_or_default();
         for s in list {
-            // Pembaruan yang sudah diunduh dipasang di sini, selagi mesin web belum menyala.
+            // Downloaded updates are installed here, while the web engine is not running yet.
             if !s.gone {
                 let _ = crx::swap(&self.dir, &s.id);
                 let _ = crx::adapt(&crx::folder(&self.dir, &s.id), true);
@@ -101,12 +101,12 @@ impl App {
         Self::store(&self.dir, &mut self.save_warned, &mut self.modals, "ekstensi.json", &v);
     }
 
-    /// Yang terpasang, dengan nomor urutnya di daftar.
+    /// The installed ones, with their index in the list.
     fn live_exts(&self) -> impl Iterator<Item = (usize, &Ext)> {
         self.exts.iter().enumerate().filter(|(_, e)| !e.gone)
     }
 
-    /// Samakan ekstensi di mesin web dengan daftar kita. Butuh satu tab situs yang menyala.
+    /// Match the extensions in the web engine with our list. Needs one running site tab.
     pub(super) fn sync_exts(&mut self) {
         if self.exts.is_empty() || self.private {
             return;
@@ -126,12 +126,12 @@ impl App {
         }
     }
 
-    /// Ada ekstensi yang masih menunggu dimuat lagi oleh mesin web.
+    /// Some extensions are still waiting to be loaded again by the web engine.
     pub(super) fn has_stale(&self) -> bool {
         self.exts.iter().any(|e| e.stale)
     }
 
-    /// Siapkan tab-tab yang menyala supaya pengelola skrip pengguna bisa menjalankan skripnya.
+    /// Prepare the running tabs so that user script managers can run their scripts.
     pub(super) fn arm_scripts(&self) {
         let names: Vec<String> = self.live_exts().filter(|(_, e)| e.on).flat_map(|(_, e)| e.info.worlds.clone()).collect();
         if self.private || names.is_empty() {
@@ -152,7 +152,7 @@ impl App {
         });
     }
 
-    /// Cari versi baru ekstensi sekali sehari.
+    /// Look for new extension versions once a day.
     pub(super) fn refresh_exts(&mut self) {
         let due = self.ext_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600));
         if self.private || !self.set.updates || !due || self.exts.iter().all(|e| e.gone || e.dev) {
@@ -182,7 +182,7 @@ impl App {
                 self.imported(marks, visits);
                 continue;
             }
-            // Selama jendela diperkecil, dialognya akan muncul di luar layar: tunggu sampai dibuka lagi.
+            // While the window is minimized its dialog would appear off screen: wait until it is restored.
             if self.minimized {
                 let _ = self.ext_tx.send(m);
                 return;
@@ -190,7 +190,7 @@ impl App {
             self.ext_busy = None;
             match m {
                 crx::Msg::EngineOff | crx::Msg::Icon(_) | crx::Msg::Imported(..) => {}
-                // Sudah terpasang: jangan timpa folder yang sedang dipakai mesin web.
+                // Already installed: do not overwrite the folder the web engine is using.
                 crx::Msg::Ready(id, _) if self.live_exts().any(|(_, e)| e.id == id) => {
                     crx::discard(&self.dir, &id);
                     self.open_page(Page::Extensions);
@@ -314,8 +314,8 @@ impl App {
         }
     }
 
-    /// Unduh dan siapkan sebuah ekstensi lewat jalur internal (bukan unduhan berkas).
-    /// Dipakai tombol "Pasang di Madify" dan saat paket `.crx` dicegat dari unduhan.
+    /// Download and prepare an extension internally (not as a file download). Used by the "Install in Madify"
+    /// button and when a `.crx` package is caught among the downloads.
     pub(super) fn fetch_ext(&mut self, id: String) {
         if self.private || self.live_exts().any(|(_, e)| e.id == id) {
             return self.open_page(Page::Extensions);
@@ -333,12 +333,12 @@ impl App {
         });
     }
 
-    /// Pasang dari berkas `.crx` pilihan pengguna, satu pemasangan setiap kali.
+    /// Install from a `.crx` file chosen by the user, one installation at a time.
     pub(super) fn open_crx(&mut self, path: PathBuf) {
         if self.private || self.ext_busy.is_some() {
             return;
         }
-        self.ext_busy = Some(String::new()); // id-nya baru diketahui setelah berkas dibaca
+        self.ext_busy = Some(String::new()); // its id is only known after the file has been read
         let dir = self.dir.clone();
         self.ext_job(move || {
             Some(match crx::open_file(&dir, &path) {
@@ -348,7 +348,7 @@ impl App {
         });
     }
 
-    /// Muat ekstensi yang sedang dikembangkan dari foldernya.
+    /// Load an extension under development from its folder.
     pub(super) fn open_ext_folder(&mut self, path: PathBuf) {
         if self.private || self.ext_busy.is_some() {
             return;
@@ -377,7 +377,7 @@ impl App {
         });
     }
 
-    /// Salinan baru dari folder pengembang siap: tukar foldernya, lalu minta mesin web memuatnya lagi.
+    /// A fresh copy of the developer folder is ready: swap the folders, then ask the web engine to load it again.
     fn fresh_ext(&mut self, id: &str) {
         let Some(i) = self.exts.iter().position(|e| e.id == id && !e.gone) else { return crx::discard(&self.dir, id) };
         self.ext_pop = None;
@@ -390,8 +390,8 @@ impl App {
             }
             Err(e) => return self.modals.push(Modal::Msg(format!("{}\n\n{e}", tr("Ekstensi tidak bisa dimuat ulang.")))),
         }
-        // Tanpa tab situs, mesin web memuatnya lagi saat situs pertama dibuka (lihat `sync_exts`),
-        // atau membaca folder barunya saat dinyalakan nanti.
+        // Without a site tab, the web engine loads it again when the first site is opened (see `sync_exts`), or
+        // reads the new folder the next time it starts.
         let view = self.tabs.iter().filter(|t| t.burn.is_none()).find_map(|t| t.view.as_ref());
         match view {
             Some(v) => v.reload_ext(id.into(), &folder, self.exts[i].on, false),
@@ -414,7 +414,15 @@ impl App {
         }
     }
 
-    /// Ekstensi yang diberi izin mengambil suara tab: yang terakhir dipasang di antara yang memintanya.
+    /// New tab page of the most recently installed extension that provides one.
+    pub(super) fn ext_newtab(&self) -> Option<String> {
+        if self.private {
+            return None;
+        }
+        self.live_exts().filter(|(_, e)| e.on && !e.info.newtab.is_empty()).last().map(|(_, e)| format!("chrome-extension://{}/{}", e.id, e.info.newtab))
+    }
+
+    /// The extension allowed to capture tab audio: the most recently installed one that asks for it.
     pub(super) fn want_grab(&self) -> String {
         self.live_exts().filter(|(_, e)| e.on && e.info.captures()).last().map(|(_, e)| e.id.clone()).unwrap_or_default()
     }
@@ -425,7 +433,7 @@ impl App {
 
     fn open_ext(&mut self, id: &str) {
         let Some(e) = self.exts.iter().find(|e| e.id == id && !e.gone) else { return };
-        // Tanpa popup: halaman tersembunyi ini hanya meneruskan kliknya ke ekstensi.
+        // No popup: this hidden page only passes the click on to the extension.
         let click = e.info.click;
         let page = if click { "madify-klik.html" } else if e.info.popup.is_empty() { &e.info.options } else { &e.info.popup };
         if page.is_empty() || !e.on {
@@ -435,14 +443,15 @@ impl App {
         let env = self.env.clone().filter(|_| click || !e.info.popup.is_empty());
         let Some(env) = env else { return self.open_new(&url) };
         let at = self.hits.iter().rev().find(|h| h.1 == Hit::Ext(0, PUZZLE)).or_else(|| self.hits.iter().rev().find(|h| h.1 == Hit::Menu)).map_or(RECT::default(), |h| h.0);
-        let mut p = POINT { x: at.right, y: at.bottom + self.s(6) };
         let (w, h) = (self.s(360), self.s(420));
+        // `x` is the edge attached to its button: the right one, or the left one when the layout is mirrored.
+        let mut p = POINT { x: side_x(at.right, 0, self.client_w()), y: at.bottom + self.s(6) };
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut p);
-            let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW, crate::EXTWIN, None, WS_POPUP, p.x - w, p.y, w, h, Some(self.hwnd), None, None, None) else { return };
+            let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW, crate::EXTWIN, None, WS_POPUP, if lang::rtl() { p.x } else { p.x - w }, p.y, w, h, Some(self.hwnd), None, None, None) else { return };
             let round = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
-            self.ext_pop = Some(ExtPop { hwnd, url, view: None, right: p.x, top: p.y });
+            self.ext_pop = Some(ExtPop { hwnd, url, view: None, edge: p.x, top: p.y });
             if !click {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
@@ -462,7 +471,7 @@ impl App {
             let mut r = RECT::default();
             let _ = unsafe { GetClientRect(p.hwnd, &mut r) };
             v.bounds(r);
-            v.paper(0xffffff); // seperti di Chrome; banyak popup tidak menyetel latarnya sendiri
+            v.paper(0xffffff); // as in Chrome; many popups do not set their own background
             v.show(true);
             v.go(&p.url);
             if unsafe { IsWindowVisible(p.hwnd) }.as_bool() {
@@ -479,14 +488,14 @@ impl App {
         }
     }
 
-    /// Sesuaikan jendela dengan isi halamannya, dengan batas yang sama seperti Chrome.
+    /// Fit the window to its page content, with the same limits as Chrome.
     fn size_ext(&mut self, w: i32, h: i32) {
         let (w, h) = (self.s(w.clamp(240, 800)), self.s(h.clamp(80, 600)));
         let Some(p) = &self.ext_pop else { return };
         let left = unsafe {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
-            (p.right - w).max(mi.rcWork.left)
+            if lang::rtl() { p.edge.min(mi.rcWork.right - w) } else { (p.edge - w).max(mi.rcWork.left) }
         };
         let _ = unsafe { SetWindowPos(p.hwnd, None, left, p.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
         if let Some(v) = &p.view {
@@ -494,9 +503,9 @@ impl App {
         }
     }
 
-    // ---- tampilan ----
+    // ---- appearance ----
 
-    /// Lebar gugus ekstensi di toolbar: tombol puzzle + satu ikon per ekstensi tersemat.
+    /// Width of the extension cluster on the toolbar: the puzzle button plus one icon per pinned extension.
     pub(super) fn ext_w(&self) -> i32 {
         if self.tool(super::ui::EXTS) && self.live_exts().next().is_some() {
             self.s(38) + self.ext_bar().len() as i32 * self.s(34)
@@ -505,22 +514,22 @@ impl App {
         }
     }
 
-    /// Ekstensi yang ikonnya tampil di toolbar (tersemat), dengan nomor urut dan status aktif.
+    /// Extensions whose icon shows on the toolbar (pinned), with their index and whether they are on.
     pub(super) fn ext_bar(&self) -> Vec<(usize, bool)> {
         self.live_exts().filter(|(_, e)| e.pin).map(|(i, e)| (i, e.on)).collect()
     }
 
-    /// Ikon asli ekstensi ke-i, bila berhasil dimuat dari manifest.
+    /// The real icon of the i-th extension, when it could be loaded from the manifest.
     pub(super) fn ext_icon(&self, i: usize) -> Option<&Image> {
         self.exts.get(i).and_then(|e| e.icon.as_ref())
     }
 
-    /// Data satu ekstensi untuk menu klik-kanan: (id, nama, aktif, tersemat).
+    /// Data of one extension for the right-click menu: (id, name, on, pinned).
     pub(super) fn ext_at(&self, i: usize) -> Option<(String, String, bool, bool)> {
         self.exts.get(i).filter(|e| !e.gone).map(|e| (e.id.clone(), e.info.name.clone(), e.on, e.pin))
     }
 
-    /// Tombol pasang di kotak alamat, saat halaman ekstensi di Chrome Web Store terbuka.
+    /// The install button in the address box, while an extension page on the Chrome Web Store is open.
     pub(super) fn ext_offer(&self) -> Option<&'static str> {
         let t = &self.tabs[self.active];
         if self.private || t.page != Page::Web {
@@ -541,34 +550,36 @@ impl App {
     }
 
     pub(super) fn paint_exts(&mut self, buf: &Surface) {
-        let c = Canvas::new(buf.dc);
+        let c = Canvas::new(buf);
         let k = self.col();
         let dpi = self.dpi;
         let s = move |v: i32| v * dpi / 96;
         let area = self.content;
-        let (ga, gb) = self.grad();
         c.fill(&area, k.page);
         let w = s(860).min(area.right - s(40));
         let x = (area.right - w) / 2;
         let rh = s(82);
         let list: Vec<usize> = self.live_exts().map(|(i, _)| i).collect();
-        self.scroll_max = (s(150) + list.len() as i32 * rh - (area.bottom - area.top)).max(0);
+        self.scroll_max = (s(130) + list.len() as i32 * rh - (area.bottom - area.top)).max(0);
         let y0 = area.top + s(20) - self.scroll;
-        let hero = rect(x, y0, w, s(104));
-        self.hero(&c, hero, tr("Ekstensi"), &trf("{} terpasang", &[&list.len()]), "\u{EA86}");
+        let hero = rect(x, y0, w, s(88));
         let bw = c.text_width("Chrome Web Store", &self.fonts.semi) + s(62);
-        self.pill(&c, rect(hero.right - s(168) - bw, y0 + s(33), bw, s(38)), "\u{E719}", "Chrome Web Store", Hit::Ext(0, SHOP), false);
-        // Harus ada di sini: ikon puzzle di toolbar baru muncul setelah ada ekstensi terpasang.
+        // Loading a folder: a button with text when there is room for it, else only its icon.
+        let lw = c.text_width(tr("Muat ekstensi"), &self.fonts.semi) + s(62);
+        let roomy = w - s(32) - bw - lw > s(290);
+        let load = if self.private { 0 } else { s(12) + if roomy { lw } else { s(34) } };
+        self.hero(&c, hero, tr("Ekstensi"), &trf("{} terpasang", &[&list.len()]), bw + load);
+        self.pill(&c, rect(hero.right - s(20) - bw, y0 + s(25), bw, s(38)), "\u{E719}", "Chrome Web Store", Hit::Ext(0, SHOP), false);
+        // It has to be here: the puzzle icon only appears on the toolbar once an extension is installed.
         if !self.private {
-            let right = hero.right - s(180) - bw;
-            let lw = c.text_width(tr("Muat ekstensi"), &self.fonts.semi) + s(62);
-            if right - lw > x + s(290) {
-                self.pill(&c, rect(right - lw, y0 + s(33), lw, s(38)), "\u{E8E5}", "Muat ekstensi", Hit::Ext(0, LOAD), false);
+            let right = hero.right - s(32) - bw;
+            if roomy {
+                self.pill(&c, rect(right - lw, y0 + s(25), lw, s(38)), "\u{E8E5}", "Muat ekstensi", Hit::Ext(0, LOAD), false);
             } else {
-                self.button(&c, rect(right - s(34), y0 + s(35), s(34), s(34)), "\u{E8E5}", Hit::Ext(0, LOAD), true, None);
+                self.button(&c, rect(right - s(34), y0 + s(27), s(34), s(34)), "\u{E8E5}", Hit::Ext(0, LOAD), true, Some(0xffffff));
             }
         }
-        let y1 = y0 + s(120);
+        let y1 = y0 + s(100);
         if list.is_empty() {
             let m = if self.private { "Ekstensi tidak berjalan di jendela privat." } else { "Belum ada ekstensi. Buka Chrome Web Store, pilih satu, lalu klik Pasang di Madify." };
             self.empty(&c, rect(x, y1, w, s(160)), "\u{EA86}", tr(m));
@@ -594,7 +605,7 @@ impl App {
             let mut end = r.right - s(18);
             let t = rect(end - s(46), cy - s(13), s(46), s(26));
             if on {
-                c.round2(&t, s(13), ga, gb);
+                c.round(&t, s(13), op(self.deep()));
             } else {
                 c.round(&t, s(13), op(lerp(k.hover, k.dim, 0.35)));
             }

@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Madify: browser ringan untuk Windows. Jendela, tab, dan semua halaman bawaan
-//! digambar langsung oleh Rust; WebView2 hanya dinyalakan saat ada situs yang dibuka.
+//! Madify: a light browser for Windows. The window, tabs, and all built-in pages are drawn directly by Rust;
+//! WebView2 only starts when a site is opened.
 mod app;
 mod crx;
 mod engine;
@@ -9,6 +9,7 @@ mod google;
 mod icon;
 mod inspeksi;
 mod lang;
+mod media;
 mod scene;
 mod shell;
 mod store;
@@ -24,7 +25,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, COPYDATASTRUCT};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData, COPYDATASTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -63,12 +64,12 @@ fn main() {
             fatal(&format!("Folder data tidak bisa dibuat:\n{}\n\n{e}", dir.display()));
             return;
         }
-        // Satu jendela biasa per folder data, supaya riwayat tidak saling menimpa.
+        // One normal window per data folder, so that histories do not overwrite each other.
         let mut h = DefaultHasher::new();
         dir.hash(&mut h);
         let tag = HSTRING::from(format!("Madify-{:016x}", h.finish()));
         if !private {
-            let _mutex = CreateMutexW(None, false, &tag); // sengaja dibiarkan hidup sampai proses selesai
+            let _mutex = CreateMutexW(None, false, &tag); // deliberately kept alive until the process ends
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 hand_over(&tag, url);
                 return;
@@ -84,7 +85,7 @@ fn fatal(t: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(t), w!("Madify"), MB_OK | MB_ICONERROR) };
 }
 
-/// Serahkan alamat ke jendela yang sudah terbuka.
+/// Hand the address over to the window that is already open.
 unsafe fn hand_over(tag: &HSTRING, url: Option<String>) {
     let mut after = None;
     while let Ok(hwnd) = FindWindowExW(None, after, CLASS, PCWSTR::null()) {
@@ -104,7 +105,7 @@ unsafe fn hand_over(tag: &HSTRING, url: Option<String>) {
     }
 }
 
-/// Benar bila Windows memakai mode gelap untuk aplikasi.
+/// True when Windows uses dark mode for applications.
 pub fn system_dark() -> bool {
     let (mut v, mut n) = (1u32, 4u32);
     let _ = unsafe {
@@ -121,19 +122,19 @@ pub fn system_dark() -> bool {
     v == 0
 }
 
-/// Samakan bingkai jendela dengan tema aplikasi (warna judul: Windows 11 saja).
+/// Match the window frame with the application theme (title color: Windows 11 only).
 pub unsafe fn frame_mode(hwnd: HWND, dark: bool, bar: u32) {
     let (on, cap) = (BOOL::from(dark), gfx::cr(bar));
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &cap as *const _ as *const _, 4);
-    // Tampilan bezelless: hilangkan garis border jendela (DWMWA_COLOR_NONE).
-    // Bingkai resize tetap ada tapi tak terlihat, jadi window bisa tetap diubah ukurannya.
+    // Bezel-less look: remove the window border line (DWMWA_COLOR_NONE). The resize frame remains but is
+    // invisible, so the window can still be resized.
     let none: u32 = 0xFFFF_FFFE;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
 }
 
-/// Menu bawaan Windows (klik kanan di kotak isian) ikut gelap atau terang seperti Madify.
-/// Fungsinya hanya bernomor di uxtheme; kalau tidak ada, menunya tetap seperti biasa.
+/// Windows' own menu (right-click in an input box) turns dark or light like Madify. The functions only have
+/// ordinals in uxtheme; when they are missing, the menu simply stays as usual.
 pub fn menu_mode(dark: bool) {
     use windows::core::PCSTR;
     use windows::Win32::System::LibraryLoader::GetProcAddress;
@@ -190,11 +191,11 @@ unsafe fn run(dir: PathBuf, private: bool, url: Option<String>, tag: &HSTRING) -
     }
     let app = App::new(hwnd, edit, popup, menu, dir, private, GetDpiForWindow(hwnd));
     APP.set(Some(app));
-    // Tab harus ada lebih dulu: ShowWindow langsung memicu WM_SIZE.
+    // A tab has to exist first: ShowWindow triggers WM_SIZE immediately.
     APP.with_borrow_mut(|a| a.as_mut().unwrap().start(url));
     let big = APP.with_borrow_mut(|a| a.as_mut().unwrap().saved_place()).is_some_and(|p| {
         let r = RECT { left: p.0, top: p.1, right: p.2, bottom: p.3 };
-        // Monitornya bisa saja sudah dicabut: bilah atas harus tetap terjangkau.
+        // The monitor may have been unplugged: the title bar must stay reachable.
         let bar = RECT { bottom: r.top + 40, ..r };
         if r.right - r.left < 200 || r.bottom - r.top < 200 || MonitorFromRect(&bar, MONITOR_DEFAULTTONULL).is_invalid() {
             return false;
@@ -203,7 +204,7 @@ unsafe fn run(dir: PathBuf, private: bool, url: Option<String>, tag: &HSTRING) -
         let _ = SetWindowPlacement(hwnd, &wp);
         p.4
     });
-    // Terapkan WM_NCCALCSIZE: bar judul bawaan hilang, bar tab naik ke atas.
+    // Apply WM_NCCALCSIZE: the default title bar disappears and the tab bar moves to the top.
     let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     let _ = ShowWindow(hwnd, if big { SW_SHOWMAXIMIZED } else { SW_SHOWDEFAULT });
     drain();
@@ -220,8 +221,21 @@ unsafe fn run(dir: PathBuf, private: bool, url: Option<String>, tag: &HSTRING) -
     Ok(())
 }
 
-/// Pintasan keyboard dan tombol khusus kotak alamat. Benar bila pesan sudah ditangani.
+/// Keyboard shortcuts and special keys of the address box. True when the message has been handled.
 unsafe fn pre_translate(m: &MSG, hwnd: HWND, edit: HWND) -> bool {
+    // Ctrl+Backspace deletes one word in every input box. The Win32 EDIT control would insert a box character
+    // instead.
+    let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+    if m.message == WM_KEYDOWN && m.wParam.0 == VK_BACK.0 as usize && down(VK_CONTROL) && !down(VK_MENU) && is_edit(m.hwnd) {
+        delete_word(m.hwnd);
+        return true;
+    }
+    // Enter and Esc in a dialog's input box apply to the dialog, not to the box.
+    let key = VIRTUAL_KEY(m.wParam.0 as u16);
+    if m.message == WM_KEYDOWN && m.hwnd != edit && matches!(key, VK_RETURN | VK_ESCAPE) && is_edit(m.hwnd) {
+        dispatch(Ev::PopKey(key.0));
+        return true;
+    }
     if m.hwnd != hwnd && m.hwnd != edit {
         return false;
     }
@@ -229,7 +243,7 @@ unsafe fn pre_translate(m: &MSG, hwnd: HWND, edit: HWND) -> bool {
         dispatch(Ev::Cmd(app::Cmd::FocusUrl));
         return true;
     }
-    // Menu klik kanan kotak alamat digambar Madify sendiri.
+    // The address box's right-click menu is drawn by Madify itself.
     if m.hwnd == edit && (m.message == WM_RBUTTONDOWN || m.message == WM_RBUTTONUP) {
         if m.message == WM_RBUTTONUP {
             dispatch(Ev::EditMenu);
@@ -245,8 +259,8 @@ unsafe fn pre_translate(m: &MSG, hwnd: HWND, edit: HWND) -> bool {
         return true;
     }
     if m.hwnd == edit {
-        // Ctrl+A: pilih semua teks di kotak alamat. EDIT bawaan Win32 tidak
-        // melakukannya sendiri, jadi kita kirim EM_SETSEL(0, -1) manual.
+        // Ctrl+A: select all text in the address box. The Win32 EDIT control does not do this by itself, so we
+        // send EM_SETSEL(0, -1) manually.
         if VIRTUAL_KEY(vk) == VK_A && GetKeyState(VK_CONTROL.0 as i32) < 0 {
             SendMessageW(edit, 0x00B1 /* EM_SETSEL */, Some(WPARAM(0)), Some(LPARAM(-1)));
             return true;
@@ -257,6 +271,7 @@ unsafe fn pre_translate(m: &MSG, hwnd: HWND, edit: HWND) -> bool {
         }
         let ev = match VIRTUAL_KEY(vk) {
             VK_APPS => Ev::EditMenu,
+            VK_RETURN if down(VK_CONTROL) => Ev::UrlCom,
             VK_RETURN => Ev::UrlEnter,
             VK_ESCAPE => Ev::UrlEsc,
             VK_DOWN => Ev::UrlArrow(1),
@@ -269,18 +284,114 @@ unsafe fn pre_translate(m: &MSG, hwnd: HWND, edit: HWND) -> bool {
     false
 }
 
+/// The direction of an input box follows its content: Arabic is read from the right, web addresses still from the
+/// left. Right-aligned when the content is Arabic, or when the whole layout is mirrored.
+pub fn edit_side(h: HWND) {
+    let mut t = [0u16; 256];
+    unsafe {
+        let n = GetWindowTextW(h, &mut t).max(0) as usize;
+        let text = String::from_utf16_lossy(&t[..n]);
+        let read = gfx::starts_right(&text) || text.is_empty() && lang::rtl();
+        let mut new = WINDOW_EX_STYLE(0);
+        if read {
+            new |= WS_EX_RTLREADING;
+        }
+        if read || lang::rtl() {
+            new |= WS_EX_RIGHT;
+        }
+        let old = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let new = old & !((WS_EX_RIGHT | WS_EX_RTLREADING).0 as isize) | new.0 as isize;
+        if new != old {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, new);
+            let _ = InvalidateRect(Some(h), None, true);
+        }
+    }
+}
+
+unsafe fn is_edit(h: HWND) -> bool {
+    let mut b = [0u16; 16];
+    let n = GetClassNameW(h, &mut b).max(0) as usize;
+    String::from_utf16_lossy(&b[..n]).eq_ignore_ascii_case("edit")
+}
+
+/// Delete the selected text, or one word to the left of the cursor. Can be undone with Ctrl+Z.
+unsafe fn delete_word(h: HWND) {
+    let (mut a, mut b) = (0u32, 0u32);
+    SendMessageW(h, 0x00B0 /* EM_GETSEL */, Some(WPARAM(&mut a as *mut _ as usize)), Some(LPARAM(&mut b as *mut _ as isize)));
+    if a == b {
+        let mut t = vec![0u16; GetWindowTextLengthW(h).max(0) as usize + 1];
+        let n = GetWindowTextW(h, &mut t).max(0) as usize;
+        let from = word_start(&t[..n], b as usize);
+        SendMessageW(h, 0x00B1 /* EM_SETSEL */, Some(WPARAM(from)), Some(LPARAM(b as isize)));
+    }
+    let none = [0u16];
+    SendMessageW(h, 0x00C2 /* EM_REPLACESEL */, Some(WPARAM(1)), Some(LPARAM(none.as_ptr() as isize)));
+}
+
+/// Start of the word to the left of `at`: skips spaces, then a run of letters and digits, or of punctuation.
+fn word_start(t: &[u16], at: usize) -> usize {
+    // 0 = space, 1 = letter or digit (also parts of an emoji), 2 = punctuation.
+    let kind = |c: u16| match char::from_u32(c as u32) {
+        Some(c) if c.is_whitespace() => 0,
+        Some(c) if !c.is_alphanumeric() && c != '_' && c.is_ascii() => 2,
+        _ => 1,
+    };
+    let mut i = at.min(t.len());
+    while i > 0 && kind(t[i - 1]) == 0 {
+        i -= 1;
+    }
+    if i > 0 {
+        let k = kind(t[i - 1]);
+        while i > 0 && kind(t[i - 1]) == k {
+            i -= 1;
+        }
+    }
+    i
+}
+
+#[cfg(test)]
+mod kata {
+    #[test]
+    fn hapus_satu_kata() {
+        let f = |s: &str| {
+            let t: Vec<u16> = s.encode_utf16().collect();
+            String::from_utf16(&t[..super::word_start(&t, t.len())]).unwrap()
+        };
+        assert_eq!(f("harga beras"), "harga ");
+        assert_eq!(f("harga beras  "), "harga ");
+        assert_eq!(f("https://situs.com"), "https://situs.");
+        assert_eq!(f("https://"), "https");
+        assert_eq!(f("مرحبا بك"), "مرحبا ");
+        assert_eq!(f("a 😀"), "a ");
+        assert_eq!(f(""), "");
+    }
+}
+
 fn xy(l: LPARAM) -> (i32, i32) {
     (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32)
 }
 
+/// A point in the window, measured from the side where reading begins, like the whole layout.
+fn point(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
+    let mut r = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    (gfx::side_x(x, 1, r.right), y)
+}
+
+fn at_xy(hwnd: HWND, l: LPARAM) -> (i32, i32) {
+    let (x, y) = xy(l);
+    point(hwnd, x, y)
+}
+
+/// Same as `at_xy`, from a screen point.
 fn client_xy(hwnd: HWND, l: LPARAM) -> (i32, i32) {
     let (x, y) = xy(l);
     let mut p = POINT { x, y };
     let _ = unsafe { ScreenToClient(hwnd, &mut p) };
-    (p.x, p.y)
+    point(hwnd, p.x, p.y)
 }
 
-/// Tebal bingkai yang tidak terlihat di tepi jendela.
+/// Thickness of the invisible frame at the window edges.
 unsafe fn frame_px(hwnd: HWND) -> i32 {
     let d = GetDpiForWindow(hwnd).max(96);
     GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d)
@@ -293,11 +404,12 @@ unsafe fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
     let _ = GetClientRect(hwnd, &mut r);
     let edge = frame_px(hwnd);
     if at != 0 && y < edge * 2 / 3 && !IsZoomed(hwnd).as_bool() {
+        let x = gfx::side_x(x, 1, r.right); // the window edges are not mirrored
         return if x < edge * 2 { HTTOPLEFT } else if x > r.right - edge * 2 { HTTOPRIGHT } else { HTTOP };
     }
     match at {
         1 => HTCAPTION,
-        2 => HTMAXBUTTON, // membuat Windows 11 menampilkan pilihan Snap
+        2 => HTMAXBUTTON, // makes Windows 11 show the Snap layouts
         _ => HTCLIENT,
     }
 }
@@ -309,6 +421,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         app::WM_LOGIN => dispatch(Ev::LoginDone),
         app::WM_EXT => dispatch(Ev::ExtMsg),
         app::WM_TRANSLATE => dispatch(Ev::TrMsg),
+        app::WM_MEDIA => dispatch(Ev::MediaMsg),
         app::WM_SYNC => dispatch(Ev::SyncDone),
         app::WM_UPDATE => dispatch(Ev::Update),
         WM_KEYDOWN => dispatch(Ev::Key(wp.0 as u16)),
@@ -326,11 +439,17 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return edit_colors(hwnd, msg, wp, lp),
-        WM_COMMAND if lp.0 != 0 => match (wp.0 >> 16) as u32 {
-            EN_CHANGE if !SETTING_TEXT.get() => dispatch(Ev::UrlTyped),
-            EN_KILLFOCUS => dispatch(Ev::UrlBlur),
-            _ => {}
-        },
+        WM_COMMAND if lp.0 != 0 => {
+            let code = (wp.0 >> 16) as u32;
+            if code == EN_CHANGE {
+                edit_side(HWND(lp.0 as _));
+            }
+            match code {
+                EN_CHANGE if !SETTING_TEXT.get() => dispatch(Ev::UrlTyped),
+                EN_KILLFOCUS => dispatch(Ev::UrlBlur),
+                _ => {}
+            }
+        }
         WM_SIZE => dispatch(Ev::Size(wp.0 as u32 == SIZE_MINIMIZED)),
         WM_MOVE => dispatch(Ev::Moved),
         WM_SETFOCUS => dispatch(Ev::Focus),
@@ -343,7 +462,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }),
         WM_SETTINGCHANGE => dispatch(Ev::Theme),
         WM_NCCALCSIZE if wp.0 != 0 => {
-            // Bingkai kiri, kanan, dan bawah tetap milik Windows; bagian atas dipakai bar tab.
+            // The left, right, and bottom frame stay with Windows; the top is used by the tab bar.
             let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
             let top = p.rgrc[0].top;
             let r = DefWindowProcW(hwnd, msg, wp, lp);
@@ -378,20 +497,20 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             SetCapture(hwnd);
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::MouseDown(x, y, 0));
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::MouseUp(x, y));
         }
         WM_MBUTTONDOWN => {
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::MouseDown(x, y, 1));
         }
         WM_RBUTTONUP => {
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::MouseDown(x, y, 2));
         }
         WM_MOUSEMOVE => {
@@ -399,14 +518,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0,
             };
             let _ = TrackMouseEvent(&mut t);
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::MouseMove(x, y, wp.0 & 1 != 0));
         }
         WM_MOUSELEAVE => dispatch(Ev::MouseLeave),
         WM_MOUSEWHEEL => dispatch(Ev::Wheel((wp.0 >> 16) as i16 as i32)),
-        // Windows mengabari jendela induk saat tombol mouse ditekan di atas halaman web.
+        // Windows tells the parent window when a mouse button is pressed over a web page.
         WM_PARENTNOTIFY if wp.0 & 0xffff == WM_XBUTTONDOWN as usize && (wp.0 >> 16) & 1 != 0 => {
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::WebBack(x, y));
         }
         WM_XBUTTONUP => {
@@ -469,8 +588,8 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     }
 }
 
-/// Jendela menu dan dialog buatan sendiri.
-/// Kotak isian memakai warna tema Madify, di jendela utama maupun di dialog.
+/// The window of our own menus and dialogs. Input boxes use Madify's theme colors, in the main window as well as in
+/// dialogs.
 unsafe fn edit_colors(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (fg, bg, brush) = app::EDIT_COLORS.get();
     if brush.is_invalid() {
@@ -499,16 +618,17 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return edit_colors(hwnd, msg, wp, lp),
         WM_MOUSEMOVE => {
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::PopMove(x, y));
         }
+        WM_COMMAND if lp.0 != 0 && (wp.0 >> 16) as u32 == EN_CHANGE => edit_side(HWND(lp.0 as _)),
         WM_LBUTTONUP => {
-            let (x, y) = xy(lp);
+            let (x, y) = at_xy(hwnd, lp);
             dispatch(Ev::PopClick(x, y));
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            // Dengan tangkapan tetikus, klik di luar menu menutupnya (seperti menu asli Windows).
-            let (x, y) = xy(lp);
+            // With the mouse captured, a click outside the menu closes it (like a native Windows menu).
+            let (x, y) = at_xy(hwnd, lp);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             if x < 0 || y < 0 || x >= rc.right || y >= rc.bottom {
@@ -524,7 +644,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     LRESULT(0)
 }
 
-/// Jendela kecil ekstensi: isinya milik mesin web, dan tertutup saat ditinggalkan.
+/// An extension's small window: its content belongs to the web engine, and it closes when it loses focus.
 unsafe extern "system" fn ext_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_ACTIVATE && wp.0 & 0xffff == 0 || msg == WM_CLOSE {
         app::post(Ev::Ext(app::ExtEv::Blur(hwnd.0 as isize)));
@@ -533,7 +653,7 @@ unsafe extern "system" fn ext_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-/// Dialog pilih gambar untuk wallpaper.
+/// Dialog for choosing a wallpaper image.
 pub fn pick_image(owner: HWND) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let title = HSTRING::from(lang::tr("Pilih wallpaper"));
@@ -555,7 +675,7 @@ pub fn pick_image(owner: HWND) -> Option<PathBuf> {
     Some(String::from_utf16_lossy(&buf[..n]).into())
 }
 
-/// Dialog berkas bookmark HTML, untuk dibuka atau disimpan.
+/// Dialog for HTML bookmark files, to open or save.
 fn marks_dialog(owner: HWND, title: &str, save: bool) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     if save {
@@ -591,9 +711,11 @@ pub fn save_marks_as(owner: HWND) -> Option<PathBuf> {
     marks_dialog(owner, lang::tr("Ekspor bookmark"), true)
 }
 
-// Ditulis langsung supaya satu fitur pustaka lagi tidak perlu ikut dibangun.
+// Written out here so that one more library feature does not have to be built.
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GlobalAlloc(flags: u32, size: usize) -> *mut std::ffi::c_void;
+    fn GlobalFree(h: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GlobalLock(h: *mut std::ffi::c_void) -> *const u16;
     fn GlobalUnlock(h: *mut std::ffi::c_void) -> i32;
     fn GlobalSize(h: *mut std::ffi::c_void) -> usize;
@@ -605,7 +727,7 @@ pub fn clip_has_text() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_TEXT16) }.is_ok()
 }
 
-/// Teks di papan klip; kosong bila tidak ada atau sedang dipakai aplikasi lain.
+/// Text on the clipboard; empty when there is none or another application is using it.
 pub fn clip_text(owner: HWND) -> String {
     unsafe {
         if OpenClipboard(Some(owner)).is_err() {
@@ -616,7 +738,8 @@ pub fn clip_text(owner: HWND) -> String {
             let g = h.0;
             let p = GlobalLock(g);
             if !p.is_null() {
-                // Panjangnya dari ukuran memorinya: teks buatan aplikasi lain belum tentu berakhir nol.
+                // The length comes from the memory size: text from other applications does not always end with a
+                // zero.
                 let all = std::slice::from_raw_parts(p, GlobalSize(g) / 2);
                 let n = all.iter().position(|c| *c == 0).unwrap_or(all.len());
                 out = String::from_utf16_lossy(&all[..n]);
@@ -628,12 +751,36 @@ pub fn clip_text(owner: HWND) -> String {
     }
 }
 
-/// Dialog pilih folder ekstensi yang sedang dikembangkan. None bila dibatalkan.
-pub fn pick_folder(owner: HWND) -> windows::core::Result<Option<PathBuf>> {
+/// Put text on the clipboard.
+pub fn set_clip(owner: HWND, text: &str) -> bool {
+    let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(owner)).is_err() {
+            return false;
+        }
+        let g = GlobalAlloc(2 /* GMEM_MOVEABLE */, t.len() * 2);
+        let p = if g.is_null() { std::ptr::null() } else { GlobalLock(g) };
+        let mut ok = false;
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(t.as_ptr(), p as *mut u16, t.len());
+            let _ = GlobalUnlock(g);
+            // Once this succeeds, the memory belongs to Windows.
+            ok = EmptyClipboard().is_ok() && SetClipboardData(CF_TEXT16, Some(HANDLE(g))).is_ok();
+        }
+        if !ok && !g.is_null() {
+            GlobalFree(g);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Folder dialog. None when canceled.
+pub fn pick_folder(owner: HWND, title: &str) -> windows::core::Result<Option<PathBuf>> {
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-        d.SetTitle(&HSTRING::from(lang::tr("Pilih folder ekstensi")))?;
+        d.SetTitle(&HSTRING::from(title))?;
         match d.Show(Some(owner)) {
             Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
             r => r?,
@@ -645,7 +792,7 @@ pub fn pick_folder(owner: HWND) -> windows::core::Result<Option<PathBuf>> {
     }
 }
 
-/// Dialog pilih berkas ekstensi `.crx` untuk dipasang manual.
+/// Dialog for choosing a `.crx` extension file to install manually.
 pub fn pick_crx(owner: HWND) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let title = HSTRING::from(lang::tr("Pilih berkas ekstensi (.crx)"));

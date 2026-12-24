@@ -1,4 +1,4 @@
-//! Pembungkus tipis GDI/GDI+ untuk menggambar antarmuka tanpa HTML.
+//! A thin wrapper around GDI/GDI+ for drawing the interface without HTML.
 use crate::lang::rtl;
 use std::ptr::null_mut;
 use windows::core::{w, HSTRING};
@@ -16,7 +16,7 @@ pub fn hit(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// 0xRRGGBB menjadi COLORREF (0xBBGGRR).
+/// 0xRRGGBB to COLORREF (0xBBGGRR).
 pub fn cr(rgb: u32) -> COLORREF {
     COLORREF((rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16 & 0xff)
 }
@@ -27,7 +27,7 @@ pub fn startup() {
     unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
 }
 
-/// `1`: gambarnya nyaris hitam, jadi hilang di latar gelap.
+/// `1`: the image is nearly black, so it disappears on a dark background.
 pub struct Image(*mut GpBitmap, bool);
 
 impl Image {
@@ -36,7 +36,7 @@ impl Image {
         unsafe { GdipCreateBitmapFromStream(s, &mut b) };
         (!b.is_null()).then(|| Self(b, black(b)))
     }
-    /// Tidak seperti `from_file`, berkas asalnya tidak terkunci selama gambarnya dipakai.
+    /// Unlike `from_file`, the source file is not locked while the image is in use.
     pub fn from_bytes(raw: &[u8]) -> Option<Self> {
         Self::from_stream(&unsafe { SHCreateMemStream(Some(raw)) }?)
     }
@@ -58,7 +58,7 @@ impl Image {
     }
 }
 
-/// Hanya untuk ikon kecil: bagian yang terlihat hampir seluruhnya gelap.
+/// Only for small icons: the visible part is almost entirely dark.
 fn black(b: *mut GpBitmap) -> bool {
     let (mut w, mut h) = (0, 0);
     unsafe {
@@ -86,7 +86,7 @@ impl Drop for Image {
     }
 }
 
-/// Bitmap layar di memori, dipakai untuk double-buffer dan cache wallpaper.
+/// A screen bitmap in memory, used for double buffering and the wallpaper cache.
 pub struct Surface {
     pub dc: HDC,
     bmp: HBITMAP,
@@ -124,12 +124,16 @@ impl Surface {
         }
         s
     }
-    /// Tampilkan memenuhi ukuran lain (dipakai sebentar saat jendela diubah ukurannya).
+    /// Show it stretched to another size (used briefly while the window is being resized).
     pub fn stretch_to(&self, dc: HDC, x: i32, y: i32, w: i32, h: i32) {
         unsafe {
             SetStretchBltMode(dc, HALFTONE);
             let _ = StretchBlt(dc, x, y, w, h, Some(self.dc), 0, 0, self.w, self.h, SRCCOPY);
         }
+    }
+    /// Place it on the canvas `to` at layout position `x`, which counts from the right when the layout is mirrored.
+    pub fn place(&self, to: &Surface, x: i32, y: i32) {
+        self.copy_to(to.dc, side_x(x, self.w, to.w), y);
     }
     pub fn copy_to(&self, dc: HDC, x: i32, y: i32) {
         unsafe {
@@ -152,7 +156,7 @@ pub struct Font(pub HFONT);
 
 impl Font {
     pub fn new(px: i32, weight: i32, icon: bool) -> Self {
-        // Ikon Windows 11 bila ada; di Windows 10 pakai pendahulunya.
+        // The Windows 11 icon font when available; its predecessor on Windows 10.
         let has = |f: &str| {
             let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
             std::path::Path::new(&root).join("Fonts").join(f).exists()
@@ -165,7 +169,7 @@ impl Font {
         Self(unsafe {
             CreateFontW(
                 -px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face,
+                CLIP_DEFAULT_PRECIS, FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8), 0, face,
             )
         })
     }
@@ -198,15 +202,54 @@ pub const LEFT: DRAW_TEXT_FORMAT = DT_LEFT;
 pub const CENTER: DRAW_TEXT_FORMAT = DT_CENTER;
 pub const RIGHT: DRAW_TEXT_FORMAT = DT_RIGHT;
 
-/// Urutan baca teks: huruf Arab dan Ibrani disusun dari kanan ke kiri, termasuk angka dan tanda bacanya.
+/// The layout is computed from the left. For right-to-left languages everything is mirrored here: the real left
+/// edge of something `w` wide placed at `x`, on a surface `whole` wide.
+pub fn side_x(x: i32, w: i32, whole: i32) -> i32 {
+    if rtl() { whole - x - w } else { x }
+}
+
+/// Forward and back arrows swap directions when the layout is mirrored.
+fn turned(s: &str) -> &str {
+    match s {
+        "\u{E72B}" => "\u{E72A}",
+        "\u{E72A}" => "\u{E72B}",
+        "\u{E76B}" => "\u{E76C}",
+        "\u{E76C}" => "\u{E76B}",
+        _ => s,
+    }
+}
+
+/// Arabic, Hebrew, and related letters.
+fn right_letter(c: char) -> bool {
+    c.is_alphabetic() && matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+}
+
+/// This text is written from right to left: decided by its first letter, as on web pages.
+pub fn starts_right(s: &str) -> bool {
+    s.chars().find(|c| c.is_alphabetic()).is_some_and(right_letter)
+}
+
+/// Reading order of a text: Arabic and Hebrew run from right to left, including their digits and punctuation. Page
+/// titles and bookmarks can be Arabic even when Madify uses another language.
 fn reading(s: &str) -> DRAW_TEXT_FORMAT {
-    let arabic = |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}');
-    if rtl() && s.chars().any(arabic) { DT_RTLREADING } else { DT_LEFT }
+    if starts_right(s) || rtl() && s.chars().any(right_letter) { DT_RTLREADING } else { DT_LEFT }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn arah_teks() {
+        let f = super::starts_right;
+        assert!(f("مرحبا!") && f("(12) مرحبا Madify") && f("שלום"));
+        assert!(!f("Madify مرحبا") && !f("https://ar.wikipedia.org/wiki/مصر") && !f("123 !") && !f(""));
+    }
 }
 
 pub struct Canvas {
-    pub dc: HDC,
+    dc: HDC,
     g: *mut GpGraphics,
+    /// Width of the surface when drawing is mirrored (right-to-left languages), otherwise zero.
+    flip: i32,
 }
 
 impl Canvas {
@@ -218,22 +261,36 @@ impl Canvas {
             GdipSetInterpolationMode(g, mode);
             GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
         }
-        Self { dc, g }
+        Self { dc, g, flip: 0 }
     }
 
-    /// Kanvas untuk bingkai langsung: interpolasi bilinear yang ringan.
-    /// Dipakai tiap frame, jadi dipilih yang murah; untuk ikon kecil dan foto
-    /// mungil bedanya tak terlihat.
-    pub fn new(dc: HDC) -> Self {
+    /// The real position of `r`.
+    fn at(&self, r: &RECT) -> RECT {
+        if self.flip == 0 { *r } else { RECT { left: self.flip - r.right, right: self.flip - r.left, ..*r } }
+    }
+
+    /// Canvas for live frames: light bilinear interpolation. Used on every frame, so the cheap mode is chosen; for
+    /// small icons and tiny photos the difference is invisible.
+    pub fn new(to: &Surface) -> Self {
+        let mut c = Self::measure(to.dc);
+        if rtl() {
+            c.flip = to.w;
+        }
+        c
+    }
+
+    /// Only for measuring text.
+    pub fn measure(dc: HDC) -> Self {
         Self::with_mode(dc, InterpolationModeBilinear)
     }
 
-    /// Kanvas mutu tinggi untuk gambar yang di-cache sekali (wallpaper, thumbnail).
+    /// High quality canvas for images that are cached once (wallpaper, thumbnails).
     pub fn hq(dc: HDC) -> Self {
         Self::with_mode(dc, InterpolationModeHighQualityBicubic)
     }
 
     pub fn fill(&self, r: &RECT, rgb: u32) {
+        let r = &self.at(r);
         unsafe {
             let b = CreateSolidBrush(cr(rgb));
             FillRect(self.dc, r, b);
@@ -241,8 +298,9 @@ impl Canvas {
         }
     }
 
-    /// Lapisan warna tembus pandang di atas satu area.
+    /// A translucent layer of color over an area.
     pub fn shade(&self, r: &RECT, argb: u32) {
+        let r = &self.at(r);
         unsafe {
             let mut b = null_mut();
             GdipCreateSolidFill(argb, &mut b);
@@ -251,18 +309,74 @@ impl Canvas {
         }
     }
 
-    /// Kotak bersudut bulat; warna 0xAARRGGBB.
+    /// Rounded rectangle; color 0xAARRGGBB.
     pub fn round(&self, r: &RECT, radius: i32, argb: u32) {
         self.round2(r, radius, argb, argb);
     }
 
-    /// Kotak bersudut bulat dengan gradasi warna dari kiri ke kanan.
+    /// Rounded rectangle with a color gradient from left to right.
     pub fn round2(&self, r: &RECT, radius: i32, argb: u32, argb2: u32) {
+        let r = &self.at(r);
         self.shape(r, argb, argb2, |p| add_round(p, r, radius));
     }
 
-    /// Bingkai bersudut bulat setebal `t`, digambar di dalam `r`.
+    /// Rounded rectangle with several colors from left to right: (color, position from 0 to 1).
+    pub fn ribbon(&self, r: &RECT, radius: i32, stops: &[(u32, f32)]) {
+        let r = &self.at(r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut stops = stops.to_vec();
+        if self.flip != 0 {
+            stops = stops.iter().rev().map(|(c, p)| (*c, 1.0 - p)).collect();
+        }
+        let (colors, places): (Vec<u32>, Vec<f32>) = stops.into_iter().unzip();
+        unsafe {
+            let gr = Rect { X: r.left - 1, Y: r.top - 1, Width: w + 2, Height: h + 2 };
+            let (mut brush, mut path) = (null_mut(), null_mut());
+            GdipCreateLineBrushFromRectI(&gr, colors[0], colors[colors.len() - 1], LinearGradientModeHorizontal, WrapModeTileFlipXY, &mut brush);
+            GdipSetLinePresetBlend(brush, colors.as_ptr(), places.as_ptr(), colors.len() as i32);
+            GdipCreatePath(FillModeAlternate, &mut path);
+            add_round(path, r, radius);
+            GdipFillPath(self.g, brush as _, path);
+            GdipDeletePath(path);
+            GdipDeleteBrush(brush as _);
+        }
+    }
+
+    /// The Madify volcano as a silhouette with two streams of lava, `r` = the area it stands in.
+    pub fn volcano(&self, r: &RECT, argb: u32, lava: u32) {
+        // drawn on a grid of 260 x 84
+        const HILL: [(f32, f32); 11] = [
+            (0., 84.), (54., 67.), (88., 47.), (114., 19.), (123., 23.), (135., 18.), (145., 22.), (154., 19.),
+            (178., 46.), (214., 67.), (260., 84.),
+        ];
+        const LAVA: [[(f32, f32); 4]; 2] = [[(128., 21.), (123., 36.), (130., 50.), (125., 65.)], [(140., 20.), (148., 35.), (145., 46.), (154., 59.)]];
+        let r = self.at(r);
+        let (kx, ky) = ((r.right - r.left) as f32 / 260.0, (r.bottom - r.top) as f32 / 84.0);
+        let put = |p: &(f32, f32)| PointF { X: r.left as f32 + p.0 * kx, Y: r.top as f32 + p.1 * ky };
+        unsafe {
+            let hill: Vec<PointF> = HILL.iter().map(put).collect();
+            let mut brush = null_mut();
+            GdipCreateSolidFill(argb, &mut brush);
+            GdipFillPolygon(self.g, brush as _, hill.as_ptr(), hill.len() as i32, FillModeAlternate);
+            GdipDeleteBrush(brush as _);
+            let mut pen = null_mut();
+            GdipCreatePen1(lava, 1.8 * ky, UnitPixel, &mut pen);
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            for line in &LAVA {
+                let line: Vec<PointF> = line.iter().map(put).collect();
+                GdipDrawLines(self.g, pen, line.as_ptr(), line.len() as i32);
+            }
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// Rounded outline `t` thick, drawn inside `r`.
     pub fn ring(&self, r: &RECT, radius: i32, t: i32, argb: u32, argb2: u32) {
+        let r = &self.at(r);
         let inner = RECT { left: r.left + t, top: r.top + t, right: r.right - t, bottom: r.bottom - t };
         self.shape(r, argb, argb2, |p| {
             add_round(p, r, radius);
@@ -270,15 +384,18 @@ impl Canvas {
         });
     }
 
-    /// Tutup keempat sudut `r` dengan warna latar, supaya gambar di dalamnya tampak bersudut bulat.
+    /// Cover the four corners of `r` with the background color, so that the image inside looks rounded.
     pub fn corners(&self, r: &RECT, radius: i32, argb: u32) {
+        let r = &self.at(r);
         self.shape(r, argb, argb, |p| {
             unsafe { GdipAddPathRectangleI(p, r.left - 1, r.top - 1, r.right - r.left + 2, r.bottom - r.top + 2) };
             add_round(p, r, radius);
         });
     }
 
+    /// `r` is already the real position; only the gradient direction is still mirrored here.
     fn shape(&self, r: &RECT, argb: u32, argb2: u32, build: impl FnOnce(*mut GpPath)) {
+        let (argb, argb2) = if self.flip == 0 { (argb, argb2) } else { (argb2, argb) };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         if w <= 0 || h <= 0 {
             return;
@@ -301,8 +418,9 @@ impl Canvas {
         }
     }
 
-    /// Busur setebal `t` di dalam `r`; sudut dalam derajat, 0 = kanan.
+    /// An arc `t` thick inside `r`; angles in degrees, 0 = right.
     pub fn arc(&self, r: &RECT, t: i32, argb: u32, start: f32, sweep: f32) {
+        let r = &self.at(r);
         let i = t / 2;
         unsafe {
             let mut pen = null_mut();
@@ -316,7 +434,7 @@ impl Canvas {
         }
     }
 
-    /// Logo Madify: huruf M dari dua lidah api, digambar sebagai vektor.
+    /// The Madify logo: a letter M made of two tongues of flame, drawn as a vector.
     pub fn logo(&self, x: i32, y: i32, size: i32) {
         const L: [f32; 38] = [
             12., 96., 0., 66., 20., 48., 27., 16., 41., 32., 47., 50., 58., 63., 57., 73., 54., 80., 49., 87.,
@@ -326,6 +444,7 @@ impl Canvas {
             49., 87., 42., 60., 66., 38., 61., 3., 86., 22., 104., 60., 88., 96., 82., 96., 75., 96., 69., 96.,
             74., 84., 74., 73., 68., 62., 63., 72., 57., 80., 49., 87., 49., 87., 49., 87., 49., 87.,
         ];
+        let x = self.at(&rect(x, y, size, size)).left;
         let k = size as f32 / 100.0;
         for (pts, top, bottom, a, b) in [(L, 16.0, 96.0, 0xffff_7a2f, 0xffa3_125e), (R, 3.0, 96.0, 0xffff_d84a, 0xffff_4b2b)] {
             let p: Vec<PointF> = pts.chunks(2).map(|c| PointF { X: x as f32 + c[0] * k, Y: y as f32 + c[1] * k }).collect();
@@ -344,17 +463,18 @@ impl Canvas {
     }
 
     pub fn image(&self, img: &Image, r: &RECT) {
+        let r = &self.at(r);
         unsafe {
             GdipDrawImageRectI(self.g, img.0 as _, r.left, r.top, r.right - r.left, r.bottom - r.top);
         }
     }
 
-    /// Gambar yang dipotong menjadi bersudut bulat.
+    /// An image cut to rounded corners.
     pub fn image_round(&self, img: &Image, r: &RECT, radius: i32) {
         unsafe {
             let mut p = null_mut();
             GdipCreatePath(FillModeAlternate, &mut p);
-            add_round(p, r, radius);
+            add_round(p, &self.at(r), radius);
             GdipSetClipPath(self.g, p, CombineModeReplace);
             self.image(img, r);
             GdipResetClip(self.g);
@@ -362,7 +482,7 @@ impl Canvas {
         }
     }
 
-    /// Gambar memenuhi area tanpa mengubah rasio (seperti "cover").
+    /// The image fills the area without changing its aspect ratio (like "cover").
     pub fn cover(&self, img: &Image, w: i32, h: i32) {
         let (iw, ih) = img.size();
         let k = (w as f64 / iw as f64).max(h as f64 / ih as f64);
@@ -371,11 +491,18 @@ impl Canvas {
     }
 
     pub fn text(&self, s: &str, r: &RECT, font: &Font, rgb: u32, align: DRAW_TEXT_FORMAT) {
-        let mut buf: Vec<u16> = s.encode_utf16().take(400).collect();
+        let s = if self.flip == 0 { s } else { turned(s) };
+        let marked = if reading(s) != DT_LEFT { crate::lang::hold_units(s) } else { String::new() };
+        let mut buf: Vec<u16> = if marked.is_empty() { s } else { &marked }.encode_utf16().take(400).collect();
         if buf.is_empty() {
             return;
         }
-        let mut r = *r;
+        let mut r = self.at(r);
+        let align = match align {
+            LEFT if self.flip != 0 => RIGHT,
+            RIGHT if self.flip != 0 => LEFT,
+            a => a,
+        };
         unsafe {
             SelectObject(self.dc, font.0.into());
             SetBkMode(self.dc, TRANSPARENT);
@@ -384,16 +511,16 @@ impl Canvas {
         }
     }
 
-    /// Teks beberapa baris.
+    /// Text on several lines.
     pub fn para(&self, s: &str, r: &RECT, font: &Font, rgb: u32) {
         let mut buf: Vec<u16> = s.encode_utf16().take(1000).collect();
-        let mut r = *r;
+        let mut r = self.at(r);
         unsafe {
             SelectObject(self.dc, font.0.into());
             SetBkMode(self.dc, TRANSPARENT);
             SetTextColor(self.dc, cr(rgb));
-            // Paragraf Arab rata kanan, karena barisnya dimulai dari sana.
-            let side = if reading(s) == DT_LEFT { DT_LEFT } else { DT_RIGHT | DT_RTLREADING };
+            // Arabic paragraphs are right-aligned, because that is where their lines begin.
+            let side = if reading(s) != DT_LEFT { DT_RIGHT | DT_RTLREADING } else if self.flip != 0 { DT_RIGHT } else { DT_LEFT };
             DrawTextW(self.dc, &mut buf, &mut r, side | DT_WORDBREAK | DT_NOPREFIX);
         }
     }

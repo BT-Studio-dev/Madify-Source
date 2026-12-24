@@ -1,4 +1,4 @@
-//! Sambutan pertama kali (animasi, tampilan, preferensi, akun) dan kartu akun Google.
+//! The first-run welcome (animation, appearance, preferences, account) and the Google account card.
 use super::ui::*;
 use super::*;
 use crate::google::{self, Account};
@@ -27,14 +27,14 @@ fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Melewati sasaran sedikit lalu kembali, untuk kemunculan logo.
+/// Overshoots the target slightly and comes back, for the logo's entrance.
 fn bounce(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0) - 1.0;
     1.0 + 2.7 * t * t * t + 1.7 * t * t
 }
 
 impl App {
-    // ---- akun ----
+    // ---- account ----
 
     pub(super) fn load_account(&mut self) {
         if !self.private {
@@ -76,7 +76,7 @@ impl App {
         self.login = None;
         match r {
             Ok((a, photo, refresh)) => {
-                self.photo = None; // GDI+ mengunci berkas lama selama gambarnya dipakai
+                self.photo = None; // GDI+ locks the old file while its image is in use
                 let file = self.dir.join("akun-foto");
                 let _ = if photo.is_empty() { std::fs::remove_file(&file) } else { std::fs::write(&file, photo) };
                 Self::store(&self.dir, &mut self.save_warned, &mut self.modals, "akun.json", &a);
@@ -111,7 +111,7 @@ impl App {
         }
     }
 
-    /// Kartu akun, dipakai di pengaturan dan di sambutan. Tingginya 104.
+    /// The account card, used in settings and in the welcome. 104 high.
     pub(super) fn account_card(&mut self, c: &Canvas, r: RECT) {
         let k = self.col();
         let dpi = self.dpi;
@@ -146,7 +146,7 @@ impl App {
         self.pill(c, b, "", label, hit, main);
     }
 
-    // ---- sambutan ----
+    // ---- welcome ----
 
     pub(super) fn intro_start(&mut self) {
         self.intro = Some(Intro { step: 0, since: Instant::now() });
@@ -154,12 +154,12 @@ impl App {
         let _ = unsafe { SetFocus(Some(self.hwnd)) };
     }
 
-    /// Benar selama ada yang bergerak cepat; percikan bara di layar pertama cukup 30 gambar per detik.
+    /// True while something moves quickly; 30 frames per second are enough for the embers on the first screen.
     pub(super) fn intro_moving(&self) -> bool {
         self.intro.as_ref().is_some_and(|i| i.since.elapsed() < Duration::from_millis(if i.step == 0 { 2600 } else { 500 }))
     }
 
-    /// 0 = lanjut, 1 = kembali, 2 = lewati semua.
+    /// 0 = next, 1 = back, 2 = skip everything.
     pub(super) fn intro_go(&mut self, how: u8) {
         let Some(i) = &mut self.intro else { return };
         match (how, i.step) {
@@ -181,7 +181,7 @@ impl App {
         let (step, t) = (i.step, i.since.elapsed().as_secs_f32());
         let (w, h) = (buf.w, buf.h);
         self.prepare_wall(buf.dc, w, h);
-        let c = Canvas::new(buf.dc);
+        let c = Canvas::new(buf);
         let all = rect(0, 0, w, h);
         c.fill(&all, 0x120a1c);
         if let Some((_, sf)) = &self.wall {
@@ -196,7 +196,7 @@ impl App {
             self.paint_hello(&c, w, h, t);
         } else {
             self.paint_choices(&c, buf, w, h, step, ease(t / 0.45));
-            // titik langkah
+            // step dots
             for n in 0..3 {
                 let on = n + 1 == step as i32;
                 let dw = if on { s(26) } else { s(8) };
@@ -205,7 +205,7 @@ impl App {
                 if on { c.round2(&r, s(4), ga, gb) } else { c.round(&r, s(4), 0x66ffffff) }
             }
         }
-        // tombol jendela tetap ada
+        // the window buttons stay
         for (n, (g, hit)) in [("\u{E8BB}", Hit::Close), ("\u{E922}", Hit::Max), ("\u{E921}", Hit::Min)].into_iter().enumerate() {
             let r = rect(w - s(46) * (n as i32 + 1), 0, s(46), s(36));
             let v = self.glow(hit);
@@ -221,7 +221,7 @@ impl App {
         let dpi = self.dpi;
         let s = move |v: i32| v * dpi / 96;
         let (ga, gb) = self.grad();
-        // percikan bara naik
+        // embers rising
         for n in 0..54u32 {
             let r = |k: u32| ((n * 7919 + k * 104_729) % 1000) as f32 / 1000.0;
             let life = (t * (0.07 + r(1) * 0.12) + r(2)).fract();
@@ -232,7 +232,7 @@ impl App {
             c.round(&rect(x as i32, y as i32, d, d), d / 2, a << 24 | lerp(ga & 0xffffff, gb & 0xffffff, r(7)));
         }
         let (cx, cy) = (w / 2, h / 2 - s(96));
-        // gelombang cahaya saat logo mendarat
+        // a wave of light when the logo lands
         for (delay, reach) in [(0.55, 210.0), (0.8, 300.0)] {
             let p = ((t - delay) / 1.3).clamp(0.0, 1.0);
             if p > 0.0 && p < 1.0 {
@@ -262,7 +262,7 @@ impl App {
         let p = ease((t - 1.5) / 0.6);
         if p > 0.0 {
             let y = cy + s(222) + (s(40) as f32 * (1.0 - p)) as i32;
-            // bahasa dipilih paling awal
+            // the language is chosen first of all
             let n = crate::lang::LANGS.map(|l| l.0);
             let half = (n.iter().map(|l| c.text_width(l, &self.fonts.semi) + s(26)).sum::<i32>() + s(8)) / 2;
             self.segments(c, cx + half, y + s(18), &n, self.set.lang, LANG);
@@ -312,16 +312,16 @@ impl App {
             }
             2 => {
                 let names: Vec<&str> = ENGINES.iter().map(|e| e.0).collect();
-                self.pick_row(c, rect(l, yy, iw, rh), "\u{E721}", "Mesin pencari", "Dipakai saat ketikan bukan alamat", &names, self.set.engine, ENGINE);
+                self.pick_row(c, rect(l, yy, iw, rh), "Mesin pencari", "Dipakai saat ketikan bukan alamat", &names, self.set.engine, ENGINE);
                 yy += rh + s(10);
                 self.limit_row(c, rect(l, yy, iw, rh));
-                for (g, t, u, i) in [
-                    ("\u{EA18}", "Blokir iklan dan pelacak", "Iklan, pelacak, dan jejak", 0),
-                    ("\u{E81C}", "Pulihkan tab saat Madify dibuka", "Halaman baru dimuat ketika tabnya diklik", 2),
-                    ("\u{E734}", "Bar bookmark", "Deretan bookmark di bawah kotak alamat", 1),
+                for (t, u, i) in [
+                    ("Blokir iklan dan pelacak", "Iklan, pelacak, dan jejak", 0),
+                    ("Pulihkan tab saat Madify dibuka", "Halaman baru dimuat ketika tabnya diklik", 2),
+                    ("Bar bookmark", "Deretan bookmark di bawah kotak alamat", 1),
                 ] {
                     yy += rh + s(10);
-                    self.toggle_row(c, rect(l, yy, iw, rh), g, t, tr(u), i);
+                    self.toggle_row(c, rect(l, yy, iw, rh), t, tr(u), i);
                 }
             }
             _ => {

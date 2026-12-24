@@ -1,6 +1,6 @@
-//! Jendela DevTools (F12, "Inspect") dibuka mesin web sendiri. Di sini jendela dan setelan awalnya
-//! disamakan dengan Madify: warna bilah judul, ikon, tema, dan tanpa halaman promosi Edge.
-//! Bahasanya tidak bisa diatur: WebView2 hanya menyertakan teks DevTools berbahasa Inggris.
+//! The DevTools window (F12, "Inspect") is opened by the web engine itself. Its window and initial settings are
+//! matched with Madify here: title bar color, icon, theme, and no Edge promotion page. Its language cannot be
+//! changed: WebView2 only ships the English DevTools text.
 
 use crate::gfx::cr;
 use std::cell::Cell;
@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
-    /// Gelap, warna bilah judul, dan warna teksnya.
+    /// Dark, title bar color, and its text color.
     static COLORS: Cell<(bool, u32, u32)> = const { Cell::new((true, 0, 0xffffff)) };
     static HOOK: Cell<(u32, [HWINEVENTHOOK; 2])> = const { Cell::new((0, [HWINEVENTHOOK(std::ptr::null_mut()); 2])) };
 }
@@ -22,7 +22,7 @@ pub fn colors(dark: bool, bar: u32, text: u32) {
     COLORS.set((dark, bar, text));
 }
 
-/// Dandani jendela DevTools yang dibuka oleh proses mesin web `pid`.
+/// Dress up the DevTools window opened by the web engine process `pid`.
 pub fn watch(pid: u32) {
     let (old, hooks) = HOOK.get();
     if old == pid || pid == 0 {
@@ -32,7 +32,7 @@ pub fn watch(pid: u32) {
         for h in hooks.into_iter().filter(|h| !h.is_invalid()) {
             let _ = UnhookWinEvent(h);
         }
-        // Judulnya kadang baru terisi setelah jendelanya tampil.
+        // The title is sometimes only filled in after the window appears.
         let on = |e| SetWinEventHook(e, e, None, Some(event), pid, 0, WINEVENT_OUTOFCONTEXT);
         HOOK.set((pid, [on(EVENT_OBJECT_SHOW), on(EVENT_OBJECT_NAMECHANGE)]));
     }
@@ -63,19 +63,19 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i3
     }
 }
 
-/// Setelan awal DevTools. Tema panelnya hanya ditulis saat tema Madify berganti, jadi pilihan pengguna
-/// di dalam DevTools tidak ditimpa. Dipanggil sebelum mesin web menyala.
+/// Initial DevTools settings. The panel theme is only written when Madify's theme changes, so a choice made inside
+/// DevTools is not overwritten. Called before the web engine starts.
 pub fn prepare(root: &Path) {
     let file = root.join("Default").join("Preferences");
     if root.join("lockfile").exists() {
-        return; // mesinnya masih menyala dan akan menulis berkas yang sama
+        return; // the engine is still running and will write the same file
     }
     let (dark, bar, _) = COLORS.get();
     let theme = if dark { "dark" } else { "default" };
     let mut v = match std::fs::read(&file) {
         Ok(b) => match serde_json::from_slice::<serde_json::Value>(&b) {
             Ok(v) if v.is_object() => v,
-            _ => return, // jangan sentuh berkas yang tidak dikenali
+            _ => return, // do not touch files we do not recognize
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(_) => return,
@@ -85,7 +85,7 @@ pub fn prepare(root: &Path) {
     if old.as_deref() == Some(&mark) {
         return;
     }
-    // Bilah judulnya digambar mesin web dengan warna tema profilnya, yang bawaannya biru aksen Windows.
+    // The web engine paints the title bar in its profile's theme color, which defaults to the blue Windows accent.
     if !v["browser"].is_object() {
         v["browser"] = serde_json::json!({});
     }
@@ -110,7 +110,7 @@ pub fn prepare(root: &Path) {
     }
     let p = &mut v["devtools"]["preferences"];
     p["madify"] = mark.into();
-    // Nilainya sendiri berupa teks JSON.
+    // The value itself is JSON text.
     if old.as_deref().and_then(|o| o.split(' ').next()) != Some(theme) {
         p["uiTheme"] = format!("\"{theme}\"").into();
     }

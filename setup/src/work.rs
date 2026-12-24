@@ -1,18 +1,29 @@
-//! Pekerjaan nyata installer: berkas, pintasan, dan daftar aplikasi Windows. Semuanya per pengguna.
-use std::os::windows::process::CommandExt;
+//! The installer's real work: files, shortcuts, and the Windows application list. Everything is per user.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result as Win, HSTRING, PCWSTR};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
 
-static APP: &[u8] = include_bytes!("../../dist/Madify.exe");
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Madify");
-const HIDDEN: u32 = 0x0800_0000; // CREATE_NO_WINDOW
 
-/// Aplikasinya sedang terbuka, jadi berkasnya tidak bisa diganti.
+/// Madify.exe, stored as an ordinary resource (see build.rs) so that antivirus programs and curious users can
+/// find and inspect it.
+fn app() -> &'static [u8] {
+    unsafe {
+        let r = FindResourceW(None, PCWSTR(1 as _), PCWSTR(10 as _)); // RT_RCDATA
+        let n = SizeofResource(None, r) as usize;
+        match LoadResource(None, r) {
+            Ok(g) if n > 0 => std::slice::from_raw_parts(LockResource(g) as *const u8, n),
+            _ => &[],
+        }
+    }
+}
+
+/// The application is open, so its files cannot be replaced.
 pub const BUSY: &str = "Tutup Madify dulu, lalu coba lagi";
 
 fn env(name: &str) -> PathBuf {
@@ -36,7 +47,7 @@ fn links() -> [PathBuf; 2] {
     [desk.join("Madify.lnk"), env("APPDATA").join("Microsoft\\Windows\\Start Menu\\Programs\\Madify.lnk")]
 }
 
-/// WebView2 Runtime terpasang untuk semua pengguna atau pengguna ini.
+/// WebView2 Runtime is installed for all users or for this user.
 pub fn has_webview() -> bool {
     let id = "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     [(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\"), (HKEY_LOCAL_MACHINE, "SOFTWARE\\"), (HKEY_CURRENT_USER, "Software\\")].iter().any(|(root, pre)| {
@@ -48,7 +59,7 @@ pub fn has_webview() -> bool {
     })
 }
 
-/// Madify yang sudah terpasang: exe dan versinya. Exe harus benar-benar ada, bukan hanya catatannya.
+/// An installed Madify: its exe and version. The exe must really exist, not just its registration.
 pub fn installed() -> Option<(PathBuf, String)> {
     let exe = home().join("Madify.exe");
     if !exe.exists() {
@@ -60,7 +71,7 @@ pub fn installed() -> Option<(PathBuf, String)> {
     Some((exe, v))
 }
 
-/// Urutan versi untuk dibandingkan. Versi yang tidak terbaca dianggap paling lama.
+/// Version order for comparison. An unreadable version counts as the oldest.
 pub fn order(v: &str) -> [u32; 3] {
     let mut n = [0; 3];
     for (o, p) in n.iter_mut().zip(v.split('.')) {
@@ -87,7 +98,7 @@ fn set_num(name: PCWSTR, v: u32) {
     let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, KEY, name, REG_DWORD.0, Some(&v as *const u32 as _), 4) };
 }
 
-/// Tunggu sampai exe tidak dipakai lagi. Berkas yang belum ada dianggap bebas.
+/// Wait until the exe is no longer in use. A file that does not exist counts as free.
 fn free(exe: &Path, wait: Duration) -> bool {
     let end = Instant::now() + wait;
     loop {
@@ -101,10 +112,14 @@ fn free(exe: &Path, wait: Duration) -> bool {
     }
 }
 
-/// Tulis di samping dulu, baru diganti, supaya exe lama tetap utuh bila disk penuh.
+/// Write next to it first and then swap, so that the old exe stays intact when the disk is full.
 fn put(exe: &Path) -> Result<(), String> {
+    let app = app();
+    if app.is_empty() {
+        return Err("Madify.exe".into());
+    }
     let new = exe.with_extension("new");
-    let r = std::fs::write(&new, APP).and_then(|_| std::fs::rename(&new, exe));
+    let r = std::fs::write(&new, app).and_then(|_| std::fs::rename(&new, exe));
     if r.is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -144,8 +159,8 @@ pub fn install(desktop: bool, start: bool, lang: usize, step: impl Fn(f32)) -> R
     set(w!("QuietUninstallString"), &format!("{} --uninstall --silent", q(&un)));
     set_num(w!("NoModify"), 1);
     set_num(w!("NoRepair"), 1);
-    set_num(w!("EstimatedSize"), ((APP.len() + std::fs::metadata(&un).map_or(0, |m| m.len() as usize)) / 1024) as u32);
-    // Bahasa yang dipilih di installer dipakai Madify saat pertama dibuka.
+    set_num(w!("EstimatedSize"), ((app().len() + std::fs::metadata(&un).map_or(0, |m| m.len() as usize)) / 1024) as u32);
+    // The language chosen in the installer is used by Madify when it first opens.
     let cfg = data().join("pengaturan.json");
     if !cfg.exists() {
         let _ = std::fs::create_dir_all(data()).and_then(|_| std::fs::write(&cfg, format!("{{\"lang\":{lang}}}")));
@@ -154,7 +169,7 @@ pub fn install(desktop: bool, start: bool, lang: usize, step: impl Fn(f32)) -> R
     Ok(exe)
 }
 
-/// Ganti exe yang memanggil pembaruan setelah ia tertutup. Pintasan dan data tidak disentuh.
+/// Replace the exe that called for the update after it has closed. Shortcuts and data are not touched.
 pub fn update(exe: &Path, step: impl Fn(f32)) -> Result<PathBuf, String> {
     if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("madify.exe")) || !exe.exists() {
         return Err(exe.display().to_string());
@@ -173,7 +188,7 @@ pub fn update(exe: &Path, step: impl Fn(f32)) -> Result<PathBuf, String> {
     Ok(exe.into())
 }
 
-/// Hanya berkas milik Madify yang dihapus; folder pemasangan dibuang bila sudah kosong.
+/// Only Madify's own files are deleted; the installation folder is removed when it is empty.
 pub fn uninstall(with_data: bool, step: impl Fn(f32)) -> Result<PathBuf, String> {
     let dir = home();
     let exe = dir.join("Madify.exe");
@@ -188,12 +203,12 @@ pub fn uninstall(with_data: bool, step: impl Fn(f32)) -> Result<PathBuf, String>
     step(0.3);
     let un = dir.join("Uninstall.exe");
     if std::env::current_exe().is_ok_and(|me| me == un) {
-        // Mode diam-diam berjalan langsung dari sini. Exe yang berjalan tidak bisa dihapus, tapi bisa dipindah.
-        let aside = dir.with_file_name(format!("madify-uninstall-{}.exe", std::process::id()));
-        std::fs::rename(&un, &aside).map_err(|e| e.to_string())?;
-        delete_later(&aside);
+        // Silent mode runs directly from here. A running exe cannot be deleted, but it can be moved.
+        // The temporary folder may be on another drive, where moving is impossible: then it goes next door.
+        let name = format!("{ASIDE}{}.exe", std::process::id());
+        std::fs::rename(&un, std::env::temp_dir().join(&name)).or_else(|_| std::fs::rename(&un, dir.with_file_name(&name))).map_err(|e| e.to_string())?;
     } else {
-        // Uninstall.exe yang asli baru saja menutup diri; beri waktu sebentar.
+        // The original Uninstall.exe has just closed itself; give it a moment.
         free(&un, Duration::from_secs(5));
         gone(&un)?;
     }
@@ -203,7 +218,7 @@ pub fn uninstall(with_data: bool, step: impl Fn(f32)) -> Result<PathBuf, String>
         gone(&l)?;
     }
     let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, KEY) };
-    // Pendaftaran sebagai browser, yang dibuat Madify saat pengguna menjadikannya default.
+    // The browser registration Madify creates when the user makes it the default.
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!("Software\\Classes\\MadifyHTML"));
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!("Software\\Clients\\StartMenuInternet\\Madify"));
@@ -217,26 +232,30 @@ pub fn uninstall(with_data: bool, step: impl Fn(f32)) -> Result<PathBuf, String>
     Ok(dir)
 }
 
-/// Exe tidak bisa menghapus dirinya sendiri, jadi pencopotan berjalan dari salinan di folder sementara.
+/// An exe cannot delete itself, so uninstalling runs from a copy in the temporary folder.
 pub fn move_to_temp() -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     if me.parent() != Some(home().as_path()) {
         return false;
     }
-    let copy = std::env::temp_dir().join(format!("madify-uninstall-{}.exe", std::process::id()));
+    let copy = std::env::temp_dir().join(format!("{ASIDE}{}.exe", std::process::id()));
     std::fs::copy(&me, &copy).is_ok() && Command::new(&copy).arg("--uninstall").spawn().is_ok()
 }
 
-fn delete_later(exe: &Path) {
-    let _ = Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del \"{}\"", exe.display())).creation_flags(HIDDEN).spawn();
-}
+/// Name of an uninstaller that was moved or copied out of the installation folder.
+const ASIDE: &str = "madify-uninstall-";
 
-/// Hapus salinan sementara sesaat setelah jendela ditutup.
-pub fn forget_self() {
-    if let Ok(me) = std::env::current_exe() {
-        let ours = me.file_name().is_some_and(|n| n.to_string_lossy().starts_with("madify-uninstall-"));
-        if ours && me.parent() == Some(std::env::temp_dir().as_path()) {
-            delete_later(&me);
+/// Delete uninstallers left behind by an earlier run. A running program cannot delete itself, and starting a
+/// hidden command prompt to do it afterwards is what malware does, so the file simply waits in the temporary
+/// folder. The one that is running is still in use and stays.
+pub fn tidy() {
+    for dir in [Some(std::env::temp_dir()), home().parent().map(PathBuf::from)].into_iter().flatten() {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let id = name.strip_prefix(ASIDE).and_then(|n| n.strip_suffix(".exe"));
+            if id.is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) {
+                let _ = std::fs::remove_file(f.path());
+            }
         }
     }
 }
