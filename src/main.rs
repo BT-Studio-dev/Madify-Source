@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Madify: a light browser for Windows. The window, tabs, and all built-in pages are drawn directly by Rust;
-//! WebView2 only starts when a site is opened.
+//! Madify: a light browser for Windows 10 and 11. The window, tabs, and all built-in pages are drawn directly by
+//! Rust; WebView2 only starts when a site is opened. Windows 7, 8, and 8.1 are not supported.
 mod app;
 mod crx;
 mod engine;
@@ -32,7 +32,6 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -43,7 +42,62 @@ const MENU: PCWSTR = w!("MadifyMenu");
 pub const EXTWIN: PCWSTR = w!("MadifyEkstensi");
 const COPY_ID: usize = 0x4d414459;
 
+/// Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported: WebView2 and the DPI APIs below need
+/// Windows 10. `RtlGetVersion` (ntdll, since Windows 2000) tells the truth; `GetVersionEx` lies when the manifest
+/// does not list the running Windows.
+fn windows_10_or_later() -> bool {
+    let mut v = windows::Win32::System::SystemInformation::OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut v) };
+    v.dwMajorVersion >= 10
+}
+
+/// Per-monitor DPI APIs were added in Windows 10 (1703). They are loaded at run time so the exe still starts on
+/// older Windows and can show a friendly message instead of "Entry Point Not Found" (see `windows_10_or_later`).
+/// On Windows 10/11 the real functions are used; the fallbacks only keep the loader happy.
+mod dpi {
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SYSTEM_METRICS_INDEX};
+
+    pub unsafe fn system() -> u32 {
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return 96 };
+        let Some(p) = GetProcAddress(lib, s!("GetDpiForSystem")) else { return 96 };
+        let f: unsafe extern "system" fn() -> u32 = std::mem::transmute(p);
+        f()
+    }
+
+    pub unsafe fn window(hwnd: HWND) -> u32 {
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return system() };
+        let Some(p) = GetProcAddress(lib, s!("GetDpiForWindow")) else { return system() };
+        let f: unsafe extern "system" fn(HWND) -> u32 = std::mem::transmute(p);
+        f(hwnd)
+    }
+
+    pub unsafe fn metrics(index: SYSTEM_METRICS_INDEX, dpi: u32) -> i32 {
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return GetSystemMetrics(index) };
+        let Some(p) = GetProcAddress(lib, s!("GetSystemMetricsForDpi")) else { return GetSystemMetrics(index) };
+        let f: unsafe extern "system" fn(SYSTEM_METRICS_INDEX, u32) -> i32 = std::mem::transmute(p);
+        f(index, dpi)
+    }
+
+    pub unsafe fn set_context() {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is -4.
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return };
+        let Some(p) = GetProcAddress(lib, s!("SetProcessDpiAwarenessContext")) else { return };
+        let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(p);
+        let _ = f(-4);
+    }
+}
+
 fn main() {
+    if !windows_10_or_later() {
+        fatal(lang::tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung."));
+        return;
+    }
     let mut private = false;
     let mut url = None;
     let mut profile: Option<String> = None;
@@ -60,7 +114,7 @@ fn main() {
     }
     let dir = store::data_dir_for(profile.as_deref());
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        dpi::set_context();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             fatal(&format!("Folder data tidak bisa dibuat:\n{}\n\n{e}", dir.display()));
             return;
@@ -167,7 +221,7 @@ unsafe fn run(dir: PathBuf, private: bool, url: Option<String>, tag: &HSTRING) -
     RegisterClassW(&WNDCLASSW { lpszClassName: MENU, lpfnWndProc: Some(menu_proc), style: CS_DROPSHADOW, ..base });
     RegisterClassW(&WNDCLASSW { lpszClassName: EXTWIN, lpfnWndProc: Some(ext_proc), style: CS_DROPSHADOW, ..base });
 
-    let dpi = GetDpiForSystem() as i32;
+    let dpi = dpi::system() as i32;
     let hwnd = CreateWindowExW(
         WINDOW_EX_STYLE(0), CLASS, w!("Madify"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1200 * dpi / 96, 780 * dpi / 96, None, None, Some(inst), None,
@@ -190,7 +244,7 @@ unsafe fn run(dir: PathBuf, private: bool, url: Option<String>, tag: &HSTRING) -
     for w in [popup, menu] {
         let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
     }
-    let app = App::new(hwnd, edit, popup, menu, dir, private, GetDpiForWindow(hwnd));
+    let app = App::new(hwnd, edit, popup, menu, dir, private, dpi::window(hwnd));
     APP.set(Some(app));
     // A tab has to exist first: ShowWindow triggers WM_SIZE immediately.
     APP.with_borrow_mut(|a| a.as_mut().unwrap().start(url));
@@ -394,8 +448,8 @@ fn client_xy(hwnd: HWND, l: LPARAM) -> (i32, i32) {
 
 /// Thickness of the invisible frame at the window edges.
 unsafe fn frame_px(hwnd: HWND) -> i32 {
-    let d = GetDpiForWindow(hwnd).max(96);
-    GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d)
+    let d = dpi::window(hwnd).max(96);
+    dpi::metrics(SM_CYSIZEFRAME, d) + dpi::metrics(SM_CXPADDEDBORDER, d)
 }
 
 unsafe fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
@@ -541,7 +595,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             );
         }
         WM_GETMINMAXINFO => {
-            let d = app::min_dpi(GetDpiForWindow(hwnd).max(96) as i32);
+            let d = app::min_dpi(dpi::window(hwnd).max(96) as i32);
             (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * d / 96, y: 360 * d / 96 };
         }
         WM_COPYDATA => {

@@ -22,9 +22,8 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -35,6 +34,40 @@ const GOLD: u32 = 0xffff_a63a;
 const WHITE: u32 = 0xffffff;
 const SOFT: u32 = 0xd9cfe2;
 const LEVELS: usize = 9;
+
+/// Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported. `RtlGetVersion` (ntdll, since
+/// Windows 2000) tells the truth; `GetVersionEx` lies when the manifest does not list the running Windows.
+fn windows_10_or_later() -> bool {
+    let mut v = windows::Win32::System::SystemInformation::OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut v) };
+    v.dwMajorVersion >= 10
+}
+
+/// Per-monitor DPI APIs were added in Windows 10 (1703). They are loaded at run time so the exe still starts on
+/// older Windows and can show a friendly message instead of "Entry Point Not Found" (see `windows_10_or_later`).
+/// On Windows 10/11 the real functions are used; the fallbacks only keep the loader happy.
+mod dpi {
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    pub unsafe fn system() -> u32 {
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return 96 };
+        let Some(p) = GetProcAddress(lib, s!("GetDpiForSystem")) else { return 96 };
+        let f: unsafe extern "system" fn() -> u32 = std::mem::transmute(p);
+        f()
+    }
+
+    pub unsafe fn set_context() {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is -4.
+        let Ok(lib) = GetModuleHandleW(w!("user32.dll")) else { return };
+        let Some(p) = GetProcAddress(lib, s!("SetProcessDpiAwarenessContext")) else { return };
+        let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(p);
+        let _ = f(-4);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit { Close, Lang(usize), Opt(usize), Go, Cancel, Open }
@@ -492,13 +525,6 @@ fn main() {
     let has = |n: &str| args.iter().position(|a| a == n);
     let mode = if has("--uninstall").is_some() { Mode::Remove } else if has("--update").is_some() { Mode::Update } else { Mode::Install };
     let silent = args.iter().any(|a| a.eq_ignore_ascii_case("--silent") || a.eq_ignore_ascii_case("/S"));
-    work::tidy();
-    if silent {
-        std::process::exit(run_silent(mode, has("--update").and_then(|i| args.get(i + 1)).map(PathBuf::from)));
-    }
-    if mode == Mode::Remove && work::move_to_temp() {
-        return;
-    }
     let target = has("--update").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // The uninstaller and updates use the language chosen in Madify.
     let lang = [target.as_ref().and_then(|t| Some(t.parent()?.join("data"))), Some(work::data())]
@@ -508,8 +534,22 @@ fn main() {
         .and_then(|t| t.split("\"lang\":").nth(1)?.trim_start().chars().next()?.to_digit(10))
         .unwrap_or(0) as usize;
     lang::set(lang);
+    if !windows_10_or_later() {
+        if silent {
+            std::process::exit(1);
+        }
+        unsafe { MessageBoxW(None, &HSTRING::from(tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.")), w!("Madify"), MB_OK | MB_ICONERROR) };
+        return;
+    }
+    work::tidy();
+    if silent {
+        std::process::exit(run_silent(mode, target.clone()));
+    }
+    if mode == Mode::Remove && work::move_to_temp() {
+        return;
+    }
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        dpi::set_context();
         startup();
         let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let class = w!("MadifySetup");
@@ -522,7 +562,7 @@ fn main() {
             style: CS_DROPSHADOW,
             ..Default::default()
         });
-        let dpi = GetDpiForSystem() as i32;
+        let dpi = dpi::system() as i32;
         let (w, h) = (W * dpi / 96, H * dpi / 96);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let title = HSTRING::from(tr(if mode == Mode::Remove { "Copot Madify" } else { "Pasang Madify" }));
