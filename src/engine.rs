@@ -1349,7 +1349,7 @@ pub fn version() -> &'static str {
 /// Download Microsoft's bootstrapper and install the WebView2 Runtime with it, so a computer without the runtime
 /// fixes itself instead of only showing an error. The bootstrapper may ask for admin rights and downloads the
 /// runtime (over 100 MB) itself, so this needs the internet and can take a few minutes.
-pub fn ensure_runtime() -> Result<(), String> {
+pub fn ensure_runtime() -> std::result::Result<(), String> {
     if !webview_missing() {
         return Ok(());
     }
