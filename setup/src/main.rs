@@ -523,7 +523,10 @@ fn run_silent(mode: Mode, target: Option<PathBuf>) -> i32 {
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let has = |n: &str| args.iter().position(|a| a == n);
-    let mode = if has("--uninstall").is_some() { Mode::Remove } else if has("--update").is_some() { Mode::Update } else { Mode::Install };
+    // The installed copy is named Uninstall.exe. Opening it directly must uninstall too, not offer an install of
+    // the version that is already here (the registry's UninstallString passes --uninstall explicitly).
+    let self_uninstall = std::env::current_exe().is_ok_and(|me| me == work::home().join("Uninstall.exe"));
+    let mode = if has("--uninstall").is_some() || self_uninstall { Mode::Remove } else if has("--update").is_some() { Mode::Update } else { Mode::Install };
     let silent = args.iter().any(|a| a.eq_ignore_ascii_case("--silent") || a.eq_ignore_ascii_case("/S"));
     let target = has("--update").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // The uninstaller and updates use the language chosen in Madify.
