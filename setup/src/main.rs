@@ -9,6 +9,8 @@ mod gfx;
 mod lang;
 #[path = "../../src/scene.rs"]
 mod scene;
+#[path = "../../src/winshim.rs"]
+mod winshim;
 mod work;
 
 use gfx::*;
