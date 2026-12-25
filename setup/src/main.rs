@@ -22,7 +22,7 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -521,6 +521,22 @@ fn run_silent(mode: Mode, target: Option<PathBuf>) -> i32 {
 }
 
 fn main() {
+    // Checked before anything else - before the settings file is read or the translation table is touched:
+    // std::fs pulls in Windows 8+ file APIs and the table is a HashMap whose random keys come from ProcessPrng
+    // (bcryptprimitives.dll, Windows 10+), and HSTRING allocation goes through combase.dll (Windows 8+) - every
+    // one of those would crash exactly here, on the old Windows this message is for. The interface language is not
+    // loaded yet at this point, so this is the English text (the dictionary key of the same meaning stays in
+    // assets/lang.txt).
+    if !windows_10_or_later() {
+        let silent = std::env::args_os().skip(1).any(|a| a.eq_ignore_ascii_case("--silent") || a.eq_ignore_ascii_case("/S"));
+        if silent {
+            std::process::exit(1);
+        }
+        let text = "Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported.";
+        let msg: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        unsafe { MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Madify"), MB_OK | MB_ICONERROR) };
+        return;
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let has = |n: &str| args.iter().position(|a| a == n);
     // The installed copy is named Uninstall.exe. Opening it directly must uninstall too, not offer an install of
@@ -537,26 +553,6 @@ fn main() {
         .and_then(|t| t.split("\"lang\":").nth(1)?.trim_start().chars().next()?.to_digit(10))
         .unwrap_or(0) as usize;
     lang::set(lang);
-    if !windows_10_or_later() {
-        if silent {
-            std::process::exit(1);
-        }
-        // Plain literals in a wide buffer, not tr()/HSTRING: the translation table is a HashMap whose random keys
-        // come from ProcessPrng (bcryptprimitives.dll, Windows 10+) and HSTRING allocation goes through combase.dll
-        // (Windows 8+) - both would crash exactly here, on the old Windows this message is for. Keep the texts in
-        // sync with the dictionary key of the same meaning in assets/lang.txt.
-        let text = match lang {
-            1 => "Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.",
-            2 => "Madify necesita Windows 10 u 11. Windows 7, 8 y 8.1 no son compatibles.",
-            3 => "Madify 需要 Windows 10 或 11。不支持 Windows 7、8 和 8.1。",
-            4 => "يحتاج Madify إلى Windows 10 أو 11. Windows 7 و8 و8.1 غير مدعومة.",
-            5 => "Madify cần Windows 10 hoặc 11. Windows 7, 8 và 8.1 không được hỗ trợ.",
-            _ => "Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported.",
-        };
-        let msg: Vec<u16> = text.encode_utf16().chain([0]).collect();
-        unsafe { MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Madify"), MB_OK | MB_ICONERROR) };
-        return;
-    }
     work::tidy();
     if silent {
         std::process::exit(run_silent(mode, target.clone()));

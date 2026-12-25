@@ -32,9 +32,8 @@ jobs:
           Get-ChildItem dist | ForEach-Object { "- ``$($_.Name)`` SHA-256 ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``" } >> $env:GITHUB_STEP_SUMMARY
 
       # What the programs import, in the log: delay-load DLLs that older Windows does not have (see build.ps1)
-      # must stay delay-loaded, and a new Windows 10+ import should be caught here, not by a user.
+      # must stay delay-loaded, and a new Windows 8+ regular import fails the build here, not a user.
       - name: List imported DLLs
-        continue-on-error: true
         shell: pwsh
         run: python .github/imports.py dist/Madify.exe dist/Madify-Setup.exe
 

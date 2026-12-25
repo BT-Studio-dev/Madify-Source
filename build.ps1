@@ -8,11 +8,16 @@ function Invoke-Cargo { cargo @args; if ($LASTEXITCODE) { throw "cargo $args fai
 # Keep local folder names out of the released programs.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
 # The whole CRT (vcruntime and ucrt) is linked in so the programs also start on a clean old Windows, where they can
-# say that Windows 10 or 11 is needed instead of dying on a missing DLL. combase.dll (COM, Windows 8+) and
-# bcryptprimitives.dll (ProcessPrng, Windows 10+) are delay-loaded for the same reason: the loader must not stop the
-# programs before they can show that message. The "List imported DLLs" workflow step prints what is imported, so a
-# new old-Windows blocker is seen there first.
-$env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/DELAYLOAD:combase.dll -C link-arg=/DELAYLOAD:bcryptprimitives.dll -C link-arg=/DEFAULTLIB:delayimp.lib --remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$PSScriptRoot=madify"
+# say that Windows 10 or 11 is needed instead of dying on a missing DLL. combase.dll (COM, Windows 8+),
+# bcryptprimitives.dll (ProcessPrng, Windows 10+), api-ms-win-core-synch-l1-2-0.dll (WaitOnAddress and friends,
+# Windows 8+) and kernel32.dll are delay-loaded for the same reason: the loader must not stop the programs before
+# they can show that message. kernel32 is delay-loaded as a whole because the Rust standard library statically
+# imports Windows 8+ functions from it (GetFileInformationByHandleEx, SetFileInformationByHandle,
+# CreateWaitableTimerExW, GetSystemTimePreciseAsFileTime, GetCurrentPackageFamilyName); delay-loaded, each function
+# is resolved on first use, and the unsupported-Windows branch leaves before any of those is called. The
+# "List imported DLLs" workflow step prints what is imported and fails the build if one of these DLLs (or a
+# Windows 8+ function) ever comes back as a regular import, so a new blocker is seen there first, not by a user.
+$env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/DELAYLOAD:combase.dll -C link-arg=/DELAYLOAD:bcryptprimitives.dll -C link-arg=/DELAYLOAD:api-ms-win-core-synch-l1-2-0.dll -C link-arg=/DELAYLOAD:kernel32.dll -C link-arg=/DEFAULTLIB:delayimp.lib --remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$PSScriptRoot=madify"
 New-Item -ItemType Directory -Force dist | Out-Null
 if ($Test) { Invoke-Cargo test -p madify }
 Invoke-Cargo build --release -p madify

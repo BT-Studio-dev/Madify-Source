@@ -73,7 +73,39 @@ def dlls(path):
     return out
 
 
+# Regular imports are resolved by the loader before main() runs, so any of these would stop the programs from
+# starting on Windows 7 with a missing-DLL / entry-point error instead of the "needs Windows 10 or 11" message -
+# even when the code path that calls them is never reached. They must stay delay-loaded (see build.ps1).
+BAD_DLLS = {
+    "combase.dll",  # Windows 8+
+    "bcryptprimitives.dll",  # Windows 10+
+    "api-ms-win-core-synch-l1-2-0.dll",  # WaitOnAddress etc., Windows 8+
+    "kernel32.dll",  # the Rust standard library imports Windows 8+ functions from it
+}
+BAD_FUNCS = {
+    "ProcessPrng",  # Windows 10+
+    "WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle",  # Windows 8+
+    "GetFileInformationByHandleEx", "SetFileInformationByHandle",  # Windows 8+
+    "CreateWaitableTimerExW", "GetSystemTimePreciseAsFileTime",  # Windows 8+
+    "GetCurrentPackageFamilyName",  # Windows 8+
+    "GetDpiForSystem", "GetDpiForWindow", "GetSystemMetricsForDpi", "SetProcessDpiAwarenessContext",  # Windows 10
+}
+
+problems = []
 for p in sys.argv[1:]:
     print("==", p)
     for kind, name, funcs in sorted(dlls(p)):
         print(f"  {kind}: {name}: {', '.join(sorted(funcs))}")
+        if kind != "import":
+            continue
+        if name.lower() in BAD_DLLS:
+            problems.append(f"{p}: {name} is a regular import; it must be delay-loaded (see build.ps1)")
+        for f in funcs:
+            if f in BAD_FUNCS:
+                problems.append(f"{p}: regular import of Windows 8+ function {f} from {name}; it must be delay-loaded or resolved at run time")
+
+if problems:
+    print("\nOld-Windows blockers found:")
+    for problem in problems:
+        print(" ", problem)
+    sys.exit(1)
