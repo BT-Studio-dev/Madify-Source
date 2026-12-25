@@ -2,6 +2,7 @@ name: Build
 
 # Builds Madify in public from this repository and attests the result, so that anyone can check which commit a
 # download was built from:  gh attestation verify Madify-Setup.exe --repo madriztra/Madify-Source
+# Pushing a v* tag also publishes a GitHub release holding the built files.
 
 on:
   push:
@@ -9,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
   attestations: write
 
@@ -29,6 +30,24 @@ jobs:
           ./build.ps1 -Test
           "Commit ``$env:GITHUB_SHA``", '' >> $env:GITHUB_STEP_SUMMARY
           Get-ChildItem dist | ForEach-Object { "- ``$($_.Name)`` SHA-256 ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``" } >> $env:GITHUB_STEP_SUMMARY
+
+      # On a v* tag the built files become the release, so Downloads has something to hold. A repeated run
+      # replaces the assets of the release it already made instead of failing.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @("dist/Madify.exe", "dist/Madify-Setup.exe", "dist/Madify-Portable.zip")
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag $files --repo $env:GITHUB_REPOSITORY --title "Madify $tag" --generate-notes --verify-tag
+          }
+          if ($LASTEXITCODE) { throw "gh release failed with exit code $LASTEXITCODE" }
 
       - name: Attest
         uses: actions/attest-build-provenance@v2
