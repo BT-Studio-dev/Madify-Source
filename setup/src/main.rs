@@ -541,9 +541,19 @@ fn main() {
         if silent {
             std::process::exit(1);
         }
-        // A plain wide buffer, not HSTRING: without combase.dll it cannot be allocated, and this message is
-        // exactly for those computers.
-        let msg: Vec<u16> = tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.").encode_utf16().chain([0]).collect();
+        // Plain literals in a wide buffer, not tr()/HSTRING: the translation table is a HashMap whose random keys
+        // come from ProcessPrng (bcryptprimitives.dll, Windows 10+) and HSTRING allocation goes through combase.dll
+        // (Windows 8+) - both would crash exactly here, on the old Windows this message is for. Keep the texts in
+        // sync with the dictionary key of the same meaning in assets/lang.txt.
+        let text = match lang {
+            1 => "Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.",
+            2 => "Madify necesita Windows 10 u 11. Windows 7, 8 y 8.1 no son compatibles.",
+            3 => "Madify 需要 Windows 10 或 11。不支持 Windows 7、8 和 8.1。",
+            4 => "يحتاج Madify إلى Windows 10 أو 11. Windows 7 و8 و8.1 غير مدعومة.",
+            5 => "Madify cần Windows 10 hoặc 11. Windows 7, 8 và 8.1 không được hỗ trợ.",
+            _ => "Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported.",
+        };
+        let msg: Vec<u16> = text.encode_utf16().chain([0]).collect();
         unsafe { MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Madify"), MB_OK | MB_ICONERROR) };
         return;
     }

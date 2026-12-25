@@ -31,6 +31,13 @@ jobs:
           "Commit ``$env:GITHUB_SHA``", '' >> $env:GITHUB_STEP_SUMMARY
           Get-ChildItem dist | ForEach-Object { "- ``$($_.Name)`` SHA-256 ``$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())``" } >> $env:GITHUB_STEP_SUMMARY
 
+      # What the programs import, in the log: delay-load DLLs that older Windows does not have (see build.ps1)
+      # must stay delay-loaded, and a new Windows 10+ import should be caught here, not by a user.
+      - name: List imported DLLs
+        continue-on-error: true
+        shell: pwsh
+        run: python .github/imports.py dist/Madify.exe dist/Madify-Setup.exe
+
       # On a v* tag the built files become the release, so Downloads has something to hold. A repeated run
       # replaces the assets of the release it already made instead of failing.
       - name: Publish release

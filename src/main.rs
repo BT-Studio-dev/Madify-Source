@@ -95,7 +95,10 @@ mod dpi {
 
 fn main() {
     if !windows_10_or_later() {
-        fatal(lang::tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung."));
+        // A literal, not lang::tr: the translation table is a HashMap whose random keys come from ProcessPrng
+        // (bcryptprimitives.dll, Windows 10+), which would crash right here on the old Windows this is for. The
+        // interface language is not loaded yet at this point, so this is the English text (see assets/lang.txt).
+        fatal("Madify needs Windows 10 or 11. Windows 7, 8, and 8.1 are not supported.");
         return;
     }
     let mut private = false;

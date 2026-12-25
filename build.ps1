@@ -8,9 +8,11 @@ function Invoke-Cargo { cargo @args; if ($LASTEXITCODE) { throw "cargo $args fai
 # Keep local folder names out of the released programs.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
 # The whole CRT (vcruntime and ucrt) is linked in so the programs also start on a clean old Windows, where they can
-# say that Windows 10 or 11 is needed instead of dying on a missing DLL. combase.dll (COM, Windows 8+) is delay-loaded
-# for the same reason: the loader must not stop the programs before they can show that message.
-$env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/DELAYLOAD:combase.dll -C link-arg=/DEFAULTLIB:delayimp.lib --remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$PSScriptRoot=madify"
+# say that Windows 10 or 11 is needed instead of dying on a missing DLL. combase.dll (COM, Windows 8+) and
+# bcryptprimitives.dll (ProcessPrng, Windows 10+) are delay-loaded for the same reason: the loader must not stop the
+# programs before they can show that message. The "List imported DLLs" workflow step prints what is imported, so a
+# new old-Windows blocker is seen there first.
+$env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/DELAYLOAD:combase.dll -C link-arg=/DELAYLOAD:bcryptprimitives.dll -C link-arg=/DEFAULTLIB:delayimp.lib --remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$PSScriptRoot=madify"
 New-Item -ItemType Directory -Force dist | Out-Null
 if ($Test) { Invoke-Cargo test -p madify }
 Invoke-Cargo build --release -p madify
