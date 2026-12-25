@@ -594,6 +594,8 @@ pub struct App {
     news: Option<update::News>,
     fetching: bool,
     upd: Option<std::sync::mpsc::Receiver<update::Msg>>,
+    /// WebView2 fix after a failed engine start: 0 not tried, 1 installing now, 2 tried (no second try).
+    runtime_fix: u8,
     asked: Option<Instant>,
     /// Passwords waiting for the engine to be off.
     pass_in: Option<Vec<crate::passwords::Login>>,
@@ -821,6 +823,7 @@ impl App {
             news: None,
             fetching: false,
             upd: None,
+            runtime_fix: 0,
             asked: None,
             exts: vec![],
             ext_pop: None, grab: String::new(), lean: false, soft: false,
@@ -1261,7 +1264,7 @@ impl App {
     fn ask_update(&mut self) {
         let due = self.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600));
         // The Store version is updated by the Microsoft Store.
-        if self.private || !self.set.updates || !due || self.fetching || crate::store::package().is_some() {
+        if self.private || !self.set.updates || !due || self.fetching || self.runtime_fix == 1 || crate::store::package().is_some() {
             return;
         }
         self.asked = Some(Instant::now());
@@ -1304,6 +1307,23 @@ impl App {
                 self.fetching = false;
                 self.modals.push(fail(e));
             }
+            update::Msg::Runtime(Ok(())) => {
+                self.runtime_fix = 2;
+                // The engine exists now: open the tabs that were waiting for it.
+                for i in 0..self.tabs.len() {
+                    if self.tabs[i].page == Page::Web {
+                        self.ensure_view(i);
+                    }
+                }
+            }
+            update::Msg::Runtime(Err(e)) => {
+                self.runtime_fix = 2;
+                self.modals.push(Modal::Msg(format!(
+                    "{}\n\n{e}\n\n{}",
+                    tr("Madify tidak bisa memasang WebView2 sendiri. Pasang dari alamat ini, lalu buka Madify lagi:"),
+                    engine::RUNTIME_URL
+                )));
+            }
         }
     }
 
@@ -1318,6 +1338,15 @@ impl App {
         for t in &mut self.tabs {
             t.creating = false;
             t.loading = false;
+        }
+        // 0x80070002 (file not found) usually means the WebView2 Runtime is not installed at all, common on a clean
+        // Windows 10. Install it (once per run) instead of only reporting the error; the tabs open by themselves
+        // when it succeeds (see Msg::Runtime).
+        if self.runtime_fix == 0 && ((e.code().0 as u32) == 0x8007_0002 || engine::webview_missing()) {
+            self.runtime_fix = 1;
+            self.modals.push(Modal::Msg(tr("WebView2 Runtime belum terpasang di komputer ini. Madify akan mengunduh dan memasangnya dari Microsoft sekarang. Biarkan internet menyala, ini bisa beberapa menit. Tekan OK untuk mulai memasang.").into()));
+            self.update_job(move || Some(update::Msg::Runtime(engine::ensure_runtime())));
+            return;
         }
         self.modals.push(Modal::Msg(format!(
             "{}\n\n{e}",

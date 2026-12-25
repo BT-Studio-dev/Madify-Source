@@ -10,17 +10,22 @@ use windows::Win32::UI::Shell::*;
 
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Madify");
 
-/// Madify.exe, stored as an ordinary resource (see build.rs) so that antivirus programs and curious users can
-/// find and inspect it.
-fn app() -> &'static [u8] {
+/// An embedded ordinary resource (see build.rs), so that antivirus programs and curious users can find and
+/// inspect what the installer carries. An absent resource is simply empty.
+fn embedded(id: usize) -> &'static [u8] {
     unsafe {
-        let r = FindResourceW(None, PCWSTR(1 as _), PCWSTR(10 as _)); // RT_RCDATA
+        let r = FindResourceW(None, PCWSTR(id as *const u16), PCWSTR(10 as _)); // RT_RCDATA
         let n = SizeofResource(None, r) as usize;
         match LoadResource(None, r) {
             Ok(g) if n > 0 => std::slice::from_raw_parts(LockResource(g) as *const u8, n),
             _ => &[],
         }
     }
+}
+
+/// Madify.exe (resource 1).
+fn app() -> &'static [u8] {
+    embedded(1)
 }
 
 /// The application is open, so its files cannot be replaced.
@@ -57,6 +62,36 @@ pub fn has_webview() -> bool {
         let v = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1).min(64)]);
         r.is_ok() && !v.is_empty() && v != "0.0.0.0"
     })
+}
+
+/// Put the WebView2 Runtime on a computer that does not have it yet (a clean Windows 10 often has none), using
+/// Microsoft's Evergreen bootstrapper embedded by build.rs (resource 2). Best effort only: a missing or failing
+/// bootstrapper never fails the Madify install itself, because Madify offers the same install the first time a
+/// website is opened. The bootstrapper downloads the runtime from Microsoft and may ask for admin rights.
+fn install_webview() {
+    if has_webview() {
+        return;
+    }
+    let boot = embedded(2);
+    if boot.len() < 100_000 || !boot.starts_with(b"MZ") {
+        return;
+    }
+    let dir = std::env::temp_dir().join("Madify-WebView2");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let exe = dir.join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+    if std::fs::write(&exe, boot).is_err() {
+        return;
+    }
+    let _ = Command::new(&exe).arg("/silent").arg("/install").status();
+    // The bootstrapper can return while the Edge updater is still working.
+    for _ in 0..120 {
+        if has_webview() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// An installed Madify: its exe and version. The exe must really exist, not just its registration.
@@ -148,6 +183,8 @@ pub fn install(desktop: bool, start: bool, lang: usize, step: impl Fn(f32)) -> R
             link(at, &exe).map_err(|e| e.to_string())?;
         }
     }
+    step(0.85);
+    install_webview();
     step(0.9);
     let q = |p: &Path| format!("\"{}\"", p.display());
     set(w!("DisplayName"), "Madify");

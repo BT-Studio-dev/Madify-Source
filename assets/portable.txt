@@ -9,7 +9,7 @@ instead of in your Windows account folder.
 - Put it in a folder you can write to, not in Program Files.
 - Windows encrypts website sign-ins and saved passwords for one Windows
   account. On another computer you need to sign in to websites again.
-- Madify still needs the Microsoft Edge WebView2 Runtime. Windows 11 has it.
+- Madify still needs the Microsoft Edge WebView2 Runtime. Windows 11 has it; elsewhere Madify offers to install it from Microsoft the first time a website is opened (internet needed).
 - The "source" folder is the source code of this version. Madify does not need
   it to run, so you may delete it.
 - If you delete this folder, Madify uses your Windows account folder again.

@@ -13,6 +13,11 @@ New-Item -ItemType Directory -Force dist | Out-Null
 if ($Test) { Invoke-Cargo test -p madify }
 Invoke-Cargo build --release -p madify
 Copy-Item "$target\release\madify.exe" dist\Madify.exe -Force
+# The installer embeds Microsoft's WebView2 Evergreen bootstrapper when it is there (setup\build.rs), so a clean
+# Windows 10 gets the runtime during install. A failed download only loses that, never the build: Madify offers
+# to install the runtime itself the first time a website is opened.
+$boot = "$PSScriptRoot\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+try { Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $boot -UseBasicParsing } catch { Write-Warning "WebView2 bootstrapper download failed; the installer will be built without it." }
 # The installer embeds dist\Madify.exe, so it is built second.
 Invoke-Cargo build --release -p madify-setup
 Copy-Item "$target\release\madify-setup.exe" dist\Madify-Setup.exe -Force

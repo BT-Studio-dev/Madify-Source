@@ -113,6 +113,25 @@ pub fn http(method: &str, url: &str, headers: &str, body: &[u8]) -> Result<Vec<u
 }
 
 pub fn http_max(method: &str, url: &str, headers: &str, body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    http_go(method, url, headers, body, max, 5)
+}
+
+/// One response header as text. The needed size is asked first, then the value is read into a buffer of that size.
+fn header(req: *mut c_void, level: u32) -> Option<String> {
+    let mut size = 0u32;
+    let _ = unsafe { WinHttpQueryHeaders(req, level, PCWSTR::null(), None, &mut size, std::ptr::null_mut()) };
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; size as usize / 2 + 1];
+    let mut got = buf.len() as u32 * 2;
+    unsafe { WinHttpQueryHeaders(req, level, PCWSTR::null(), Some(buf.as_mut_ptr() as *mut c_void), &mut got, std::ptr::null_mut()) }.ok()?;
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+/// Send one request, following redirects (Microsoft's download links answer with one to the real file).
+fn http_go(method: &str, url: &str, headers: &str, body: &[u8], max: usize, redirects: u32) -> Result<Vec<u8>, String> {
     let (scheme, rest) = url.split_once("://").ok_or("alamat")?;
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let tls = scheme == "https";
@@ -143,6 +162,20 @@ pub fn http_max(method: &str, url: &str, headers: &str, body: &[u8], max: usize)
             Some(&mut code as *mut _ as *mut _), &mut n, std::ptr::null_mut(),
         )
         .map_err(e)?;
+        if (300..400).contains(&code) && redirects > 0 {
+            if let Some(loc) = header(r.0, WINHTTP_QUERY_LOCATION) {
+                let next = if loc.starts_with("http://") || loc.starts_with("https://") {
+                    loc
+                } else if loc.starts_with('/') {
+                    format!("{scheme}://{host}{loc}")
+                } else {
+                    format!("{scheme}://{host}/{loc}")
+                };
+                let empty: &[u8] = &[];
+                let (m, b) = if code == 303 { ("GET", empty) } else { (method, body) };
+                return http_go(m, &next, "", b, max, redirects - 1);
+            }
+        }
         let mut out = Vec::new();
         let mut buf = [0u8; 8192];
         loop {

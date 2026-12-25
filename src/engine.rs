@@ -1315,10 +1315,61 @@ pub fn dl_can_resume(op: &ICoreWebView2DownloadOperation) -> bool {
     flag(|p| unsafe { op.CanResume(p) })
 }
 
-/// The installed WebView2 version.
+/// Microsoft's Evergreen bootstrapper for the WebView2 Runtime (x64): about 1 MB, and it downloads the runtime
+/// itself. The address only redirects to the current bootstrapper.
+pub const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+pub const RUNTIME_EXE: &str = "MicrosoftEdgeWebView2RuntimeInstallerX64.exe";
+
+/// True when no WebView2 Runtime is installed. A clean Windows 10 often has none (Windows 11 does), and creating
+/// the engine then fails with 0x80070002. Asked fresh every time, so an install during this run is seen at once.
+pub fn webview_missing() -> bool {
+    read(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) }).is_empty()
+}
+
+/// The installed WebView2 version. An empty answer (no runtime) is never stored, so the version appears as soon
+/// as the runtime is installed without restarting Madify.
 pub fn version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    V.get_or_init(|| read(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) }))
+    if let Some(v) = V.get() {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    let now = read(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) });
+    if now.is_empty() {
+        return "";
+    }
+    // One thread stores the version; the others keep using the stored one.
+    match V.set(now) {
+        Ok(()) => V.get().unwrap(),
+        Err(_) => V.get().filter(|v| !v.is_empty()).unwrap_or(""),
+    }
+}
+
+/// Download Microsoft's bootstrapper and install the WebView2 Runtime with it, so a computer without the runtime
+/// fixes itself instead of only showing an error. The bootstrapper may ask for admin rights and downloads the
+/// runtime (over 100 MB) itself, so this needs the internet and can take a few minutes.
+pub fn ensure_runtime() -> Result<(), String> {
+    if !webview_missing() {
+        return Ok(());
+    }
+    let raw = crate::google::http_max("GET", RUNTIME_URL, "", &[], 20_000_000)?;
+    if raw.len() < 100_000 || !raw.starts_with(b"MZ") {
+        return Err("unduhan pemasang WebView2 tidak masuk akal".into());
+    }
+    let dir = std::env::temp_dir().join("Madify-WebView2");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let exe = dir.join(RUNTIME_EXE);
+    std::fs::write(&exe, &raw).map_err(|e| e.to_string())?;
+    let status = std::process::Command::new(&exe).arg("/silent").arg("/install").status().map_err(|e| e.to_string())?;
+    // The bootstrapper hands the work to the Edge updater and can return before the runtime appears.
+    for _ in 0..120 {
+        if !webview_missing() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(format!("pemasang WebView2 berhenti dengan kode {:?}", status.code()))
 }
 
 /// Whether the web engine for this data folder is running, in any window. Its lock file is opened exclusively and

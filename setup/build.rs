@@ -6,6 +6,14 @@ fn main() {
     let app = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../dist/Madify.exe");
     assert!(app.exists(), "dist/Madify.exe is missing: use build.ps1");
     res.append_rc_content(&format!("1 RCDATA \"{}\"", app.display().to_string().replace('\\', "/")));
+    // Microsoft's WebView2 Evergreen bootstrapper (about 1 MB, downloaded by build.ps1 into the repository root),
+    // so the installer can put the runtime on a clean Windows 10 (work::install_webview). Optional: without a
+    // usable file the build still works, and Madify offers the install itself on first use.
+    println!("cargo:rerun-if-changed=../MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+    let boot = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+    if boot.metadata().map(|m| m.len() > 100_000).unwrap_or(false) {
+        res.append_rc_content(&format!("2 RCDATA \"{}\"", boot.display().to_string().replace('\\', "/")));
+    }
     res.set("ProductName", "Madify");
     res.set("FileDescription", "Madify Setup");
     res.set("CompanyName", "Madriztra");

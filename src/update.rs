@@ -14,6 +14,8 @@ pub enum Msg {
     News(News),
     Ready(PathBuf),
     Failed(String),
+    /// Installing the WebView2 Runtime on a computer that does not have it yet.
+    Runtime(Result<(), String>),
 }
 
 const SETUP: &str = "Madify-Setup.exe";

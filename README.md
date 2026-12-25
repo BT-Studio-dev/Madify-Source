@@ -11,7 +11,7 @@
   &nbsp;·&nbsp; <a href="#contributing">Contributing</a>
 </p>
 
-Madify is a free, lightweight web browser for Windows. The whole app — window, tabs, menus, settings, home page — is native Rust, about 1.4 MB. Web pages are rendered by Microsoft's WebView2 (Chromium), which Windows 11 already includes, and the web engine only starts when you open a website.
+Madify is a free, lightweight web browser for Windows. The whole app — window, tabs, menus, settings, home page — is native Rust, about 1.4 MB. Web pages are rendered by Microsoft's WebView2 (Chromium). Windows 11 already includes the WebView2 Runtime; on a clean Windows 10 the installer downloads it from Microsoft, and Madify offers the same install itself if needed. The web engine only starts when you open a website.
 
 This repository holds the full source. Releases, the download, documentation, and the issue tracker live in the [madriztra/Madify](https://github.com/madriztra/Madify) repository.
 
