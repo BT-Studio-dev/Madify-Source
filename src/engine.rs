@@ -1362,8 +1362,9 @@ pub fn ensure_runtime() -> std::result::Result<(), String> {
     let exe = dir.join(RUNTIME_EXE);
     std::fs::write(&exe, &raw).map_err(|e| e.to_string())?;
     let status = std::process::Command::new(&exe).arg("/silent").arg("/install").status().map_err(|e| e.to_string())?;
-    // The bootstrapper hands the work to the Edge updater and can return before the runtime appears.
-    for _ in 0..120 {
+    // The bootstrapper hands the work to the Edge updater and can return before the runtime appears (it still has
+    // to download it, over a hundred MB), so wait up to five minutes - the same "a few minutes" the popup promises.
+    for _ in 0..600 {
         if !webview_missing() {
             return Ok(());
         }
