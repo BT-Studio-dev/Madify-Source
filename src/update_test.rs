@@ -10,8 +10,8 @@ fn banding_versi() {
 #[test]
 fn sumber_rilis() {
     let (api, trusted) = source().unwrap();
-    assert_eq!(api, "https://api.github.com/repos/madriztra/Madify/releases/latest");
-    assert_eq!(trusted, "https://github.com/madriztra/Madify/releases/download/");
+    assert_eq!(api, "https://api.github.com/repos/BT-Studio-dev/Madify-Source/releases/latest");
+    assert_eq!(trusted, "https://github.com/BT-Studio-dev/Madify-Source/releases/download/");
 }
 
 /// A fake server replaces GitHub: a matching digest is accepted, a wrong digest or foreign address is rejected.

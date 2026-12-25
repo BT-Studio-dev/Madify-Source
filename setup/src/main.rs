@@ -541,7 +541,10 @@ fn main() {
         if silent {
             std::process::exit(1);
         }
-        unsafe { MessageBoxW(None, &HSTRING::from(tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.")), w!("Madify"), MB_OK | MB_ICONERROR) };
+        // A plain wide buffer, not HSTRING: without combase.dll it cannot be allocated, and this message is
+        // exactly for those computers.
+        let msg: Vec<u16> = tr("Madify perlu Windows 10 atau 11. Windows 7, 8, dan 8.1 tidak didukung.").encode_utf16().chain([0]).collect();
+        unsafe { MessageBoxW(None, PCWSTR(msg.as_ptr()), w!("Madify"), MB_OK | MB_ICONERROR) };
         return;
     }
     work::tidy();

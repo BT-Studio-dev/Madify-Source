@@ -137,7 +137,10 @@ fn main() {
 }
 
 fn fatal(t: &str) {
-    unsafe { MessageBoxW(None, &HSTRING::from(t), w!("Madify"), MB_OK | MB_ICONERROR) };
+    // A plain wide buffer, not HSTRING: on a Windows without combase.dll this message must still show, and
+    // allocating an HSTRING goes through combase.
+    let wide: Vec<u16> = t.encode_utf16().chain([0]).collect();
+    unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("Madify"), MB_OK | MB_ICONERROR) };
 }
 
 /// Hand the address over to the window that is already open.

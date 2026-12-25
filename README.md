@@ -5,15 +5,15 @@
 <p align="center"><b>Source code of Madify — a lightweight web browser for Windows 10 and 11, written in Rust.</b></p>
 
 <p align="center">
-  <a href="https://github.com/madriztra/Madify/releases/latest"><b>Download</b></a>
+  <a href="https://github.com/BT-Studio-dev/Madify-Source/releases/latest"><b>Download</b></a>
   &nbsp;·&nbsp; <a href="https://getmadify.github.io/">Website</a>
-  &nbsp;·&nbsp; <a href="https://github.com/madriztra/Madify">Releases &amp; issues</a>
+  &nbsp;·&nbsp; <a href="https://github.com/BT-Studio-dev/Madify-Source">Releases &amp; issues</a>
   &nbsp;·&nbsp; <a href="#contributing">Contributing</a>
 </p>
 
 Madify is a free, lightweight web browser for Windows. The whole app — window, tabs, menus, settings, home page — is native Rust, about 1.4 MB. Web pages are rendered by Microsoft's WebView2 (Chromium). Windows 11 already includes the WebView2 Runtime; on a clean Windows 10 the installer downloads it from Microsoft, and Madify offers the same install itself if needed. The web engine only starts when you open a website.
 
-This repository holds the full source. Releases, the download, documentation, and the issue tracker live in the [madriztra/Madify](https://github.com/madriztra/Madify) repository.
+This repository holds the full source. Releases, the download, documentation, and the issue tracker live in the [BT-Studio-dev/Madify-Source](https://github.com/BT-Studio-dev/Madify-Source) repository.
 
 ## Build
 
@@ -50,7 +50,7 @@ Interface strings are keyed in Indonesian in the code and translated in `assets/
 
 Contributions are welcome — bug fixes, features, translations, and documentation.
 
-1. Open an [issue](https://github.com/madriztra/Madify/issues) first for anything larger than a small fix, so we can agree on the approach.
+1. Open an [issue](https://github.com/BT-Studio-dev/Madify-Source/issues) first for anything larger than a small fix, so we can agree on the approach.
 2. Fork, create a branch, and make your change. Keep it focused.
 3. Run `.\build.ps1 -Test` and make sure the tests pass.
 4. Open a pull request describing what changed and why.

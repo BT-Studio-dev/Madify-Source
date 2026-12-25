@@ -3,7 +3,7 @@ name = "madify"
 version = "1.2.2"
 edition = "2021"
 description = "A light web browser for Windows, written in Rust"
-repository = "https://github.com/madriztra/Madify"
+repository = "https://github.com/BT-Studio-dev/Madify-Source"
 
 [workspace]
 members = ["setup"]
