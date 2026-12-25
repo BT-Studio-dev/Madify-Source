@@ -80,10 +80,13 @@ BAD_DLLS = {
     "combase.dll",  # Windows 8+
     "bcryptprimitives.dll",  # Windows 10+
     "api-ms-win-core-synch-l1-2-0.dll",  # WaitOnAddress etc., Windows 8+
-    "kernel32.dll",  # the Rust standard library imports Windows 8+ functions from it
+    # kernel32.dll cannot be delay-loaded (nor listed here: its older functions are fine as regular imports).
+    # Its Windows 8+ functions are kept out by the forwarding shims in src/winshim.rs; BAD_FUNCS catches them
+    # if they ever come back.
 }
 BAD_FUNCS = {
     "ProcessPrng",  # Windows 10+
+    "BCryptHash",  # Windows 10+
     "WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle",  # Windows 8+
     "GetFileInformationByHandleEx", "SetFileInformationByHandle",  # Windows 8+
     "CreateWaitableTimerExW", "GetSystemTimePreciseAsFileTime",  # Windows 8+

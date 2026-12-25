@@ -521,6 +521,7 @@ fn run_silent(mode: Mode, target: Option<PathBuf>) -> i32 {
 }
 
 fn main() {
+    winshim::touch();
     // Checked before anything else - before the settings file is read or the translation table is touched:
     // std::fs pulls in Windows 8+ file APIs and the table is a HashMap whose random keys come from ProcessPrng
     // (bcryptprimitives.dll, Windows 10+), and HSTRING allocation goes through combase.dll (Windows 8+) - every
