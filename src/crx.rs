@@ -145,7 +145,7 @@ fn b64(b: &[u8]) -> String {
     out
 }
 
-fn unb64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unb64(s: &str) -> Option<Vec<u8>> {
     let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
     for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
         let v = match c {

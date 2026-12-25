@@ -20,6 +20,10 @@ thread_local! {
     pub static LOOK: Cell<(bool, u32)> = const { Cell::new((true, 0)) };
     /// Media waits for the user to touch the page (see `STILL_JS`).
     pub static STILL: Cell<bool> = const { Cell::new(false) };
+    /// Every download waits until the user has chosen where to save it.
+    pub static ASK: Cell<bool> = const { Cell::new(false) };
+    /// Sites without a dark mode are darkened.
+    pub static NIGHT: Cell<bool> = const { Cell::new(false) };
     /// Target language for translation, and whether quick translation of selected text is on.
     static TR_CFG: std::cell::RefCell<(String, bool)> = const { std::cell::RefCell::new((String::new(), false)) };
     static DNS_ON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -124,8 +128,8 @@ pub fn why_failed(code: i32) -> Option<(&'static str, &'static str)> {
 }
 
 /// `grab`: id of the extension allowed to capture tab audio, or empty. The engine accepts only one.
-/// `lean`: do not store the web cache on disk.
-pub fn create_env(dir: &Path, dns: &str, grab: &str, lean: bool) -> Res<()> {
+/// `lean`: do not store the web cache on disk. `soft`: draw without the graphics card.
+pub fn create_env(dir: &Path, dns: &str, grab: &str, lean: bool, soft: bool) -> Res<()> {
     if write_dns(&dir.join("mesin").join("EBWebView"), dns) {
         DNS_ON.with(|d| *d.borrow_mut() = dns.into());
     }
@@ -142,6 +146,9 @@ pub fn create_env(dir: &Path, dns: &str, grab: &str, lean: bool) -> Res<()> {
         }
         // A size of 1 byte: nothing fits, so only the memory cache remains.
         args.push_str(if lean { " --disk-cache-size=1 --media-cache-size=1 --disable-gpu-shader-disk-cache" } else { " --disk-cache-size=104857600" });
+        if soft {
+            args.push_str(" --disable-gpu");
+        }
         if !grab.is_empty() {
             args.push_str(&format!(" --allowlisted-extension-id={grab}"));
         }
@@ -173,6 +180,51 @@ pub fn create_view(env: &Env, hwnd: HWND, id: u64, private: bool) -> Res<()> {
         opts.SetIsInPrivateModeEnabled(private)?;
         env10.CreateCoreWebView2ControllerWithOptions(hwnd, &opts, &done)
     }
+}
+
+/// A download held back until the user has chosen where to save it.
+pub struct DlAsk {
+    tab: u64,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    hold: ICoreWebView2Deferral,
+    op: ICoreWebView2DownloadOperation,
+    /// The name and folder suggested by the engine.
+    pub path: PathBuf,
+}
+
+impl DlAsk {
+    /// Start the download at `to`, or cancel it.
+    pub fn answer(self, to: Option<&Path>) {
+        unsafe {
+            let ok = match to {
+                Some(p) => self.args.SetResultFilePath(&HSTRING::from(p)).and_then(|_| dl_begin(self.tab, &self.op)),
+                None => self.args.SetCancel(true),
+            };
+            if ok.is_err() {
+                let _ = self.args.SetCancel(true);
+            }
+            let _ = self.hold.Complete();
+        }
+    }
+}
+
+/// Report a new download, and later whether it is still running.
+fn dl_begin(id: u64, op: &ICoreWebView2DownloadOperation) -> Res<()> {
+    post(Ev::Download(id, 1));
+    post(Ev::DlNew(id, op.clone()));
+    let running = Cell::new(true);
+    let changed = StateChangedEventHandler::create(Box::new(move |op, _| {
+        let mut s = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        if let Some(op) = op {
+            unsafe { op.State(&mut s)? };
+        }
+        let now = s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        if running.replace(now) != now {
+            post(Ev::Download(id, if now { 1 } else { -1 }));
+        }
+        Ok(())
+    }));
+    unsafe { op.add_StateChanged(&changed, &mut 0) }
 }
 
 /// Call a DevTools command on the page, or in the frame `session` when it is not empty.
@@ -280,6 +332,9 @@ impl View {
             v.quick_script();
         }
         v.scheme();
+        if id != POP_ID && NIGHT.get() {
+            v.night();
+        }
         v.paper(LOOK.get().1);
         Ok(v)
     }
@@ -442,23 +497,12 @@ impl View {
                             return Ok(());
                         }
                         a.SetHandled(true)?; // the built-in panel is replaced by the Downloads page
-                        post(Ev::Download(id, 1));
-                        post(Ev::DlNew(id, op.clone()));
-                        let running = Cell::new(true);
-                        op.add_StateChanged(
-                            &StateChangedEventHandler::create(Box::new(move |op, _| {
-                                let mut s = COREWEBVIEW2_DOWNLOAD_STATE::default();
-                                if let Some(op) = op {
-                                    op.State(&mut s)?;
-                                }
-                                let now = s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                if running.replace(now) != now {
-                                    post(Ev::Download(id, if now { 1 } else { -1 }));
-                                }
-                                Ok(())
-                            })),
-                            &mut 0,
-                        )
+                        if ASK.get() {
+                            let hold = a.GetDeferral()?;
+                            post(Ev::DlAsk(DlAsk { tab: id, args: a, hold, op, path: path.into() }));
+                            return Ok(());
+                        }
+                        dl_begin(id, &op)
                     })),
                     t,
                 )?;
@@ -579,6 +623,14 @@ impl View {
                     t,
                 )?;
             }
+            // Ctrl+wheel and pinching on the page; also fires when the engine changes the zoom after a navigation.
+            ctl.add_ZoomFactorChanged(
+                &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+                    post(Ev::Zoomed(id));
+                    Ok(())
+                })),
+                t,
+            )?;
             ctl.add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| {
                     let Some(a) = a else { return Ok(()) };
@@ -726,6 +778,11 @@ impl View {
         if let Ok(p) = self.web.cast::<ICoreWebView2_13>().and_then(|w| unsafe { w.Profile() }) {
             let _ = unsafe { p.SetPreferredColorScheme(v) };
         }
+    }
+    /// Darken sites that have no dark mode of their own, or stop doing so. The open page follows at once.
+    pub fn night(&self) {
+        let args = if NIGHT.get() { serde_json::json!({ "enabled": true }) } else { serde_json::json!({}) };
+        devtools(&self.web, "", "Emulation.setAutoDarkModeOverride", args, |_| ());
     }
     /// Destination folder for downloads. When the folder no longer exists, fall back to Downloads.
     pub fn download_dir(&self, dir: &str) {
@@ -1048,11 +1105,11 @@ impl View {
         z
     }
     pub fn zoom(&self, step: f64) {
-        unsafe {
-            let mut z = 1.0;
-            let _ = self.ctl.ZoomFactor(&mut z);
-            let z = if step == 0.0 { 1.0 } else { (z + step).clamp(0.3, 4.0) };
-            let _ = self.ctl.SetZoomFactor(z);
+        self.zoom_to(if step == 0.0 { 1.0 } else { (self.zoom_now() + step).clamp(0.3, 4.0) });
+    }
+    pub fn zoom_to(&self, z: f64) {
+        if (self.zoom_now() - z).abs() > 0.004 {
+            let _ = unsafe { self.ctl.SetZoomFactor(z) };
         }
     }
 }

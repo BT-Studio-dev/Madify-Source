@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-pub const TARGETS: [(&str, &str); 10] = [
+pub const TARGETS: [(&str, &str); 22] = [
     ("vi", "Tiếng Việt"),
     ("en", "English"),
     ("id", "Indonesia"),
@@ -18,6 +18,18 @@ pub const TARGETS: [(&str, &str); 10] = [
     ("fr", "Français"),
     ("de", "Deutsch"),
     ("ar", "العربية"),
+    ("pt", "Português"),
+    ("it", "Italiano"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+    ("ru", "Русский"),
+    ("uk", "Українська"),
+    ("tr", "Türkçe"),
+    ("fa", "فارسی"),
+    ("hi", "हिन्दी"),
+    ("th", "ไทย"),
+    ("ms", "Bahasa Melayu"),
+    ("fil", "Filipino"),
 ];
 
 const BATCH_MAX_ITEMS: usize = 32;

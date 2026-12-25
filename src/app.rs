@@ -43,8 +43,12 @@ thread_local! {
     pub static MAIN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     /// True while the address box text is changed by the program instead of the user.
     pub static SETTING_TEXT: Cell<bool> = const { Cell::new(false) };
+    /// A menu or dialog is open.
+    pub static POP_OPEN: Cell<bool> = const { Cell::new(false) };
     /// Full screen is active, so Esc means leaving it.
     static FULL: Cell<bool> = const { Cell::new(false) };
+    /// Interface size in percent, for the smallest window size: Windows asks for it before `APP` exists.
+    static PERCENT: Cell<i32> = const { Cell::new(100) };
     /// Text color, background, and brush of the address box. Kept apart from `APP` because Windows also asks for
     /// them while `APP` is borrowed (the box would turn white if that failed).
     pub static EDIT_COLORS: Cell<(COLORREF, COLORREF, HBRUSH)> =
@@ -197,6 +201,10 @@ pub enum Ev {
     PopKey(u16),
     PopBlur,
     DlNew(u64, ICoreWebView2DownloadOperation),
+    /// A download that waits for the user to choose where to save it.
+    DlAsk(engine::DlAsk),
+    /// The zoom of a page changed without Madify's buttons.
+    Zoomed(u64),
     DlTick,
     /// The side tab bar should widen or shrink.
     SideTick,
@@ -214,6 +222,9 @@ pub enum Ev {
     Pip(u64, bool, bool),
     /// Import bookmarks from another browser's file.
     Import(PathBuf),
+    /// Read passwords from an exported file, then add them once the user agrees.
+    PassFile(PathBuf),
+    PassGo(Vec<crate::passwords::Login>),
     /// Choose a bookmark file to import, and save the bookmarks to a file.
     ImportFile,
     ExportMarks(PathBuf),
@@ -256,7 +267,20 @@ pub enum Ev {
     MediaDl(crate::media::MediaItem),
     /// Start the download: cookies, and whether it may be listed on disk.
     MediaGo(crate::media::MediaItem, String, bool),
+    /// The same, into a folder the user just chose.
+    MediaTo(crate::media::MediaItem, String, bool, PathBuf),
 }
+
+/// A file the user is asked to place.
+pub enum Save {
+    File(engine::DlAsk),
+    /// From the media menu, with its cookies and whether it may be listed on disk.
+    Media(crate::media::MediaItem, String, bool),
+}
+
+/// What the running engine was started with: the extension that may capture audio, no disk cache, no graphics card.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct EngineSet(String, bool, #[serde(default)] bool);
 
 pub enum Modal {
     MainMenu,
@@ -274,6 +298,8 @@ pub enum Modal {
     WallMenu,
     ImportMenu,
     ImportFile,
+    ImportPass,
+    AskPass(Vec<crate::passwords::Login>, usize),
     ExportMarks,
     AskEngineRestart,
     RowMenu(usize),
@@ -290,6 +316,7 @@ pub enum Modal {
     LoadCrx,
     LoadFolder,
     DownloadDir,
+    SaveAs(Save),
     LoadMenu,
     ToolMenu,
     HomeMenu,
@@ -382,6 +409,8 @@ struct Tab {
     translating: bool,
     /// Ticks left until the memory left over from loading the page is cleaned up; 0 = none.
     tidy: u8,
+    /// A new page has just appeared, so a zoom change comes from the engine and not from the user.
+    zoom_due: bool,
     tidied: Option<Instant>,
 }
 
@@ -486,7 +515,9 @@ pub struct App {
     /// List of tab groups (index = group id - 1).
     groups: Vec<store::Group>,
     modals: Vec<Modal>,
+    /// The screen's DPI with the chosen interface size applied; everything Madify draws uses this one.
     dpi: i32,
+    screen_dpi: i32,
     fonts: Fonts,
     pub dark: bool,
     edit_brush: HBRUSH,
@@ -518,7 +549,7 @@ pub struct App {
     pop_closed: Option<(u8, Instant)>,
     anim: HashMap<Hit, f32>,
     /// Switch positions 0..1: ad blocking, bookmarks bar, tab restore, Living Crater.
-    tog: [f32; 13],
+    tog: [f32; ui::TOGGLES],
     /// The cursor is over the compact side tabs, and whether that bar is currently widened.
     side_hot: bool,
     side_open: bool,
@@ -564,12 +595,18 @@ pub struct App {
     fetching: bool,
     upd: Option<std::sync::mpsc::Receiver<update::Msg>>,
     asked: Option<Instant>,
+    /// Passwords waiting for the engine to be off.
+    pass_in: Option<Vec<crate::passwords::Login>>,
+    /// Zoom chosen for each site; sites at 100% are not listed.
+    zooms: std::collections::BTreeMap<String, f64>,
     exts: Vec<ext::Ext>,
     ext_pop: Option<ext::ExtPop>,
     /// The extension allowed to capture tab audio in the running engine.
     pub(super) grab: String,
     /// The running engine does not store its web cache on disk.
     pub(super) lean: bool,
+    /// The running engine does not use the graphics card.
+    pub(super) soft: bool,
     /// Extensions being downloaded.
     ext_busy: Option<String>,
     /// The extension list has been matched with the running engine.
@@ -586,6 +623,18 @@ pub struct App {
 pub fn post(ev: Ev) {
     QUEUE.with_borrow_mut(|q| q.push_back(ev));
     let _ = unsafe { PostMessageW(Some(MAIN.get()), WM_DRAIN, WPARAM(0), LPARAM(0)) };
+}
+
+/// DPI for the interface. The size is kept for `min_dpi`.
+fn scaled(dpi: i32, percent: u32) -> i32 {
+    let p = percent.clamp(90, 150) as i32;
+    PERCENT.set(p);
+    dpi * p / 100
+}
+
+/// DPI for the smallest window: a larger interface needs more room.
+pub fn min_dpi(dpi: i32) -> i32 {
+    dpi * PERCENT.get().max(100) / 100
 }
 
 pub fn dispatch(ev: Ev) {
@@ -675,12 +724,14 @@ impl App {
         set.engine = set.engine.min(ENGINES.len() - 1);
         engine::ADBLOCK.set(set.adblock);
         engine::STILL.set(set.no_autoplay);
+        engine::ASK.set(set.ask_dl);
         let marks = load(&dir, "bookmark.json").unwrap_or_else(|| {
             [("Google", "https://www.google.com/"), ("YouTube", "https://www.youtube.com/"), ("Gmail", "https://mail.google.com/")]
                 .map(|(t, u)| Bookmark { url: u.into(), title: t.into(), ..Default::default() })
                 .to_vec()
         });
-        let tog = [set.adblock, set.bookmark_bar, set.restore, set.live_wall, set.updates, set.side_tabs, set.ram_cache, set.drive_sync, set.bar_home, set.side_slim, set.compact, set.mark_icons, set.no_autoplay].map(|b| b as u8 as f32);
+        let tog = ui::toggles(&set).map(|b| b as u8 as f32);
+        let size = scaled(dpi as i32, set.scale);
         let (ext_tx, ext_rx) = std::sync::mpsc::channel();
         let (tr_tx, tr_rx) = std::sync::mpsc::channel();
         let (media_tx, media_rx) = std::sync::mpsc::channel();
@@ -690,6 +741,8 @@ impl App {
             mark_for: 0,
             last_row: std::cell::Cell::new((i32::MIN, 0)),
             history: if private { vec![] } else { load(&dir, "riwayat.json").unwrap_or_default() },
+            pass_in: None,
+            zooms: load(&dir, "zoom.json").unwrap_or_default(),
             dir,
             history_dirty: false,
             saved_session: String::new(),
@@ -706,8 +759,9 @@ impl App {
             fav_bytes: HashMap::new(),
             groups: Vec::new(),
             modals: vec![],
-            dpi: dpi as i32,
-            fonts: Fonts::new(dpi as i32),
+            dpi: size,
+            screen_dpi: dpi as i32,
+            fonts: Fonts::new(size),
             dark: true,
             edit_brush: HBRUSH::default(),
             hits: vec![],
@@ -769,7 +823,7 @@ impl App {
             upd: None,
             asked: None,
             exts: vec![],
-            ext_pop: None, grab: String::new(), lean: false,
+            ext_pop: None, grab: String::new(), lean: false, soft: false,
             ext_busy: None,
             ext_synced: false,
             ext_asked: None,
@@ -844,8 +898,13 @@ impl App {
             let _ = DeleteObject(old.into());
             engine::LOOK.set((self.dark, self.col().page));
             crate::inspeksi::colors(self.dark, self.col().bar, self.col().text);
+            let night = self.dark && self.set.web_dark;
+            let turned = engine::NIGHT.replace(night) != night;
             for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
                 v.scheme();
+                if turned {
+                    v.night();
+                }
             }
             self.sync_translate_cfg();
             crate::frame_mode(self.hwnd, self.dark, self.col().bar);
@@ -968,6 +1027,43 @@ impl App {
         }
     }
 
+    /// Apply the screen's DPI and the chosen interface size.
+    fn rescale(&mut self) {
+        let old = std::mem::replace(&mut self.dpi, scaled(self.screen_dpi, self.set.scale));
+        self.scroll = self.scroll * self.dpi / old.max(1); // the same rows stay in view
+        self.fonts = Fonts::new(self.dpi);
+        self.set_edit_font();
+    }
+
+    /// Give the page in tab `i` the zoom chosen earlier for its site.
+    fn fit_zoom(&self, i: usize) {
+        let t = &self.tabs[i];
+        if let Some(v) = &t.view {
+            v.zoom_to(self.zooms.get(host_of(&t.url)).copied().unwrap_or(1.0));
+        }
+    }
+
+    /// Remember the zoom of tab `i` for its site, and give it to other tabs of the same site.
+    fn keep_zoom(&mut self, i: usize) {
+        let t = &self.tabs[i];
+        let Some(z) = t.view.as_ref().map(|v| v.zoom_now()).filter(|_| t.page == Page::Web && t.burn.is_none() && t.url.starts_with("http")) else { return };
+        let host = host_of(&t.url).to_string();
+        let old = if (z - 1.0).abs() < 0.004 { self.zooms.remove(&host) } else { self.zooms.insert(host.clone(), z) };
+        if (old.unwrap_or(1.0) - z).abs() < 0.004 {
+            return;
+        }
+        self.save_zooms();
+        for j in (0..self.tabs.len()).filter(|j| *j != i && self.tabs[*j].burn.is_none() && host_of(&self.tabs[*j].url) == host) {
+            self.fit_zoom(j);
+        }
+    }
+
+    fn save_zooms(&mut self) {
+        if !self.private {
+            Self::store(&self.dir, &mut self.save_warned, &mut self.modals, "zoom.json", &self.zooms);
+        }
+    }
+
     /// Window position from the last session.
     pub fn saved_place(&mut self) -> Option<Place> {
         self.place = load(&self.dir, "jendela.json");
@@ -1006,7 +1102,7 @@ impl App {
             icon: self.icons.get(host_of(url)).cloned(),
             view: None, creating: false, shown: false, err: None, loading: false, back: false, fwd: false,
             audio: false, muted: false, downloads: 0, seen: Instant::now(), pip: false, burn: None, pinned: false, group: 0,
-            translated: false, translating: false, tidy: 0, tidied: None,
+            translated: false, translating: false, tidy: 0, zoom_due: false, tidied: None,
         });
         self.tabs.len() - 1
     }
@@ -1101,10 +1197,30 @@ impl App {
         });
     }
 
+    /// Write the passwords the user chose to import, now that the engine is off.
+    fn add_passwords(&mut self, list: Vec<crate::passwords::Login>) {
+        // A private window shares the engine, so it may still be running.
+        let msg = if engine::running(&self.dir) {
+            tr("Kata sandi belum diimpor karena mesin web masih dipakai. Tutup jendela privat, lalu coba lagi.").into()
+        } else if let Some(n) = crate::passwords::add(&self.dir.join("mesin").join("EBWebView"), &list) {
+            format!(
+                "{}\n\n{}",
+                trf("{} kata sandi ditambahkan. Yang sudah ada tidak diubah.", &[&n]),
+                tr("Hapus berkas CSV itu sekarang, karena siapa pun yang membukanya bisa membaca semua kata sandimu.")
+            )
+        } else {
+            tr("Kata sandi gagal disimpan. Buka satu situs dulu, lalu coba lagi.").into()
+        };
+        self.modals.push(Modal::Msg(msg));
+    }
+
     pub(super) fn engine_off(&mut self) {
+        if let Some(list) = self.pass_in.take() {
+            self.add_passwords(list);
+        }
         if let Err(e) = self.start_env() {
             self.env_failed(&e);
-        } else if !self.private && (self.grab != self.want_grab() || self.lean != self.set.ram_cache) {
+        } else if !self.private && (self.grab != self.want_grab() || self.engine_differs()) {
             self.modals.push(Modal::Msg(tr("Setelan mesin web belum berlaku karena jendela privat masih terbuka. Tutup jendela privat, lalu buka ulang Madify.").into()));
         }
     }
@@ -1112,13 +1228,18 @@ impl App {
     /// Start the web engine. Private and normal windows share one engine, and WebView2 hangs without an error when
     /// their settings differ. So the old permissions stay in use for as long as that engine is alive.
     fn start_env(&mut self) -> windows::core::Result<()> {
-        let used = load::<(String, bool)>(&self.dir, "setelan-mesin.json").unwrap_or_default();
-        let want = if self.private || engine::running(&self.dir) { used.clone() } else { (self.want_grab(), self.set.ram_cache) };
-        (self.grab, self.lean) = want.clone();
+        let used: EngineSet = load(&self.dir, "setelan-mesin.json").unwrap_or_default();
+        let want = if self.private || engine::running(&self.dir) { used.clone() } else { EngineSet(self.want_grab(), self.set.ram_cache, self.set.no_gpu) };
+        EngineSet(self.grab, self.lean, self.soft) = want.clone();
         if want != used {
             Self::store(&self.dir, &mut self.save_warned, &mut self.modals, "setelan-mesin.json", &want);
         }
-        engine::create_env(&self.dir, &self.dns_url(), &self.grab, self.lean)
+        engine::create_env(&self.dir, &self.dns_url(), &self.grab, self.lean, self.soft)
+    }
+
+    /// A setting that needs a new engine was changed while the old one still runs.
+    pub(super) fn engine_differs(&self) -> bool {
+        self.lean != self.set.ram_cache || self.soft != self.set.no_gpu
     }
 
     // ---- updates ----
@@ -1543,7 +1664,8 @@ impl App {
             }
             Ev::Source(id, url, new_doc) => {
                 if let Some(i) = self.index(id) {
-                    if host_of(&url) != host_of(&self.tabs[i].url) {
+                    let moved = host_of(&url) != host_of(&self.tabs[i].url);
+                    if moved {
                         self.tabs[i].icon = self.icons.get(host_of(&url)).cloned();
                     }
                     // Sites such as YouTube change pages without reloading.
@@ -1552,6 +1674,11 @@ impl App {
                         t.tidy = 3;
                     }
                     self.tabs[i].url = url;
+                    // Ember tabs keep whatever was set until they move to another site.
+                    if moved || new_doc && self.tabs[i].burn.is_none() {
+                        self.tabs[i].zoom_due = new_doc;
+                        self.fit_zoom(i);
+                    }
                     if !new_doc {
                         self.visit(i);
                     }
@@ -1577,6 +1704,7 @@ impl App {
             Ev::Loaded(id, ok, code) => {
                 if let Some(i) = self.index(id) {
                     self.tabs[i].loading = false;
+                    self.tabs[i].zoom_due = false;
                     self.tabs[i].err = if ok { None } else { engine::why_failed(code) };
                     if ok {
                         self.tabs[i].tidy = 2;
@@ -1819,6 +1947,10 @@ impl App {
             Ev::ClearHistory => {
                 self.history.clear();
                 self.history_dirty = true;
+                // The zoom list names sites too.
+                if !std::mem::take(&mut self.zooms).is_empty() {
+                    self.save_zooms();
+                }
                 self.closed.clear();
                 self.scroll = 0;
                 self.save_all();
@@ -1837,6 +1969,9 @@ impl App {
             }
             Ev::Size(min) => {
                 self.minimized = min;
+                if min && !self.asking() {
+                    self.close_pop();
+                }
                 self.cur().seen = Instant::now();
                 self.hide_suggest();
                 // The window was minimized: nothing is visible, so put the tabs to sleep at once and release their
@@ -1857,9 +1992,8 @@ impl App {
                 paint = false;
             }
             Ev::Dpi(d) => {
-                self.dpi = d as i32;
-                self.fonts = Fonts::new(self.dpi);
-                self.set_edit_font();
+                self.screen_dpi = d as i32;
+                self.rescale();
             }
             Ev::Focus => {
                 // The user may have just returned from Windows settings.
@@ -1902,6 +2036,18 @@ impl App {
             }
             Ev::Import(f) => self.import(&f),
             Ev::ImportFile => self.modals.push(Modal::ImportFile),
+            Ev::PassFile(f) => match std::fs::read(&f).ok().and_then(|b| crate::passwords::read(&b)) {
+                Some((v, skipped)) if !v.is_empty() => self.modals.push(Modal::AskPass(v, skipped)),
+                _ => self.modals.push(Modal::Msg(tr("Tidak ada kata sandi situs di berkas itu. Pakai berkas CSV hasil ekspor kata sandi dari browser atau pengelola kata sandi.").into())),
+            },
+            Ev::PassGo(v) => {
+                if self.dl_running() {
+                    self.modals.push(Modal::Msg(tr("Tunggu unduhan selesai dulu, lalu coba lagi.").into()));
+                } else {
+                    self.pass_in = Some(v);
+                    self.restart_engine();
+                }
+            }
             Ev::ExportMarks(f) => {
                 let m = match std::fs::write(&f, crate::shell::to_html(&self.marks)) {
                     Ok(_) => trf("{} bookmark disimpan ke berkas.", &[&self.marks.len()]),
@@ -2046,10 +2192,12 @@ impl App {
                         let url = item.url.clone();
                         v.cookies_for(&url, move |cookie| post(Ev::MediaGo(item, cookie, keep)));
                     }
-                    None => self.dl_media(item, String::new(), keep),
+                    None => post(Ev::MediaGo(item, String::new(), keep)),
                 }
             }
-            Ev::MediaGo(item, cookie, keep) => self.dl_media(item, cookie, keep),
+            Ev::MediaGo(item, cookie, keep) if self.set.ask_dl => self.modals.push(Modal::SaveAs(Save::Media(item, cookie, keep))),
+            Ev::MediaGo(item, cookie, keep) => self.dl_media(item, cookie, keep, None),
+            Ev::MediaTo(item, cookie, keep, dir) => self.dl_media(item, cookie, keep, Some(dir)),
             Ev::Tool(i) => {
                 self.set.tools = if i == ui::TOOL_RESET { store::TOOLS_DEFAULT } else { self.set.tools ^ 1 << i };
                 self.save_settings();
@@ -2111,6 +2259,17 @@ impl App {
                     let u = b.url.clone();
                     self.navigate(&u);
                 }
+            }
+            Ev::DlAsk(a) => self.modals.push(Modal::SaveAs(Save::File(a))),
+            Ev::Zoomed(id) => {
+                if let Some(i) = self.index(id) {
+                    if self.tabs[i].zoom_due {
+                        self.fit_zoom(i);
+                    } else {
+                        self.keep_zoom(i);
+                    }
+                }
+                paint = false;
             }
             Ev::DlNew(id, op) => {
                 self.dl_new(id, op);
@@ -2469,6 +2628,9 @@ impl App {
                         _ => v.zoom(0.0),
                     },
                     _ => self.modals.push(Modal::Msg(tr("Buka halaman web dulu untuk memakai fitur ini.").into())),
+                }
+                if matches!(c, Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset) {
+                    self.keep_zoom(self.active);
                 }
             }
             Cmd::Private => self.modals.push(Modal::Private),
@@ -3169,6 +3331,46 @@ fn when(unix: u64) -> String {
     format!("{} {:02}:{:02}", date(&loc, true), loc.wHour, loc.wMinute)
 }
 
+thread_local! {
+    /// Files waiting for their turn, whether a dialog is already open, and the folder chosen last.
+    static SAVES: std::cell::RefCell<(VecDeque<Save>, bool, Option<PathBuf>)> = const { std::cell::RefCell::new((VecDeque::new(), false, None)) };
+}
+
+/// Ask where to save, one file at a time: a page can start several downloads at once, and the dialog keeps
+/// handling messages while it is open.
+fn save_as(first: Save) {
+    let busy = SAVES.with_borrow_mut(|s| {
+        s.0.push_back(first);
+        std::mem::replace(&mut s.1, true)
+    });
+    if busy {
+        return;
+    }
+    while let Some(it) = SAVES.with_borrow_mut(|s| s.0.pop_front()) {
+        let base = APP.with(|a| a.borrow().as_ref().map(|a| a.set.downloads.clone())).unwrap_or_default();
+        let start = match &it {
+            Save::File(a) => a.path.clone(),
+            Save::Media(m, ..) => crate::media::suggested_path(m, &base),
+        };
+        let last = SAVES.with_borrow(|s| s.2.clone()).filter(|d| d.is_dir());
+        let start = last.and_then(|d| Some(d.join(start.file_name()?))).unwrap_or(start);
+        let to = crate::save_file_as(MAIN.get(), &start, matches!(it, Save::File(_)));
+        if let Some(d) = to.as_ref().and_then(|p| p.parent()) {
+            SAVES.with_borrow_mut(|s| s.2 = Some(d.into()));
+        }
+        match (it, to) {
+            (Save::File(a), to) => a.answer(to.as_deref()),
+            (Save::Media(mut m, cookie, keep), Some(p)) => {
+                m.title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                m.quality.clear();
+                dispatch(Ev::MediaTo(m, cookie, keep, p.parent().map(PathBuf::from).unwrap_or_default()));
+            }
+            (Save::Media(..), None) => {}
+        }
+    }
+    SAVES.with_borrow_mut(|s| s.1 = false);
+}
+
 /// Only what needs a Windows dialog or closes the window; the rest is drawn in `ui`.
 fn run_modal(m: Modal) {
     match m {
@@ -3182,11 +3384,17 @@ fn run_modal(m: Modal) {
                 dispatch(Ev::Import(p));
             }
         }
+        Modal::ImportPass => {
+            if let Some(p) = crate::pick_csv(MAIN.get()) {
+                dispatch(Ev::PassFile(p));
+            }
+        }
         Modal::ExportMarks => {
             if let Some(p) = crate::save_marks_as(MAIN.get()) {
                 dispatch(Ev::ExportMarks(p));
             }
         }
+        Modal::SaveAs(s) => save_as(s),
         Modal::LoadCrx => {
             if let Some(p) = crate::pick_crx(MAIN.get()) {
                 dispatch(Ev::CrxPicked(p));

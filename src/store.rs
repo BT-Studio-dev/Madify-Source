@@ -72,6 +72,16 @@ pub struct Settings {
     pub no_autoplay: bool,
     /// Destination folder for downloads; empty = the Windows Downloads folder.
     pub downloads: String,
+    /// Ask where to save each file.
+    pub ask_dl: bool,
+    /// The web engine draws without the graphics card.
+    pub no_gpu: bool,
+    /// Sites without a dark mode are darkened while Madify itself is dark.
+    pub web_dark: bool,
+    /// Menu icons use the theme color instead of one color each.
+    pub plain_icons: bool,
+    /// Size of Madify's own interface in percent; web pages have their own zoom.
+    pub scale: u32,
 }
 
 /// Buttons visible from the start: forward through extensions. History, Bookmarks, and Downloads follow when
@@ -115,6 +125,11 @@ impl Default for Settings {
             mark_icons: false,
             no_autoplay: false,
             downloads: String::new(),
+            ask_dl: false,
+            no_gpu: false,
+            web_dark: false,
+            plain_icons: false,
+            scale: 100,
         }
     }
 }

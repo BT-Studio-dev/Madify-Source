@@ -175,6 +175,7 @@ impl App {
             // Choices that belong to each device and do not follow the others.
             (set.drive_sync, set.ram_cache) = (self.set.drive_sync, self.set.ram_cache);
             set.downloads = self.set.downloads.clone();
+            (set.no_gpu, set.scale) = (self.set.no_gpu, self.set.scale);
             self.use_settings(set);
             ok &= store::save(&self.dir, "pengaturan.json", &self.set);
         }
@@ -198,11 +199,11 @@ impl App {
         set.burn_min = set.burn_min.clamp(1, 240);
         set.engine = set.engine.min(ENGINES.len() - 1);
         engine::ADBLOCK.set(set.adblock);
+        engine::ASK.set(set.ask_dl);
         lang::set(set.lang);
         self.turn_around();
         engine::set_translate_cfg(&set.tr_lang, set.tr_quick);
-        self.tog = [set.adblock, set.bookmark_bar, set.restore, set.live_wall, set.updates, set.side_tabs, set.ram_cache, set.drive_sync, set.bar_home, set.side_slim, set.compact, set.mark_icons, set.no_autoplay]
-            .map(|b| b as u8 as f32);
+        self.tog = ui::toggles(&set).map(|b| b as u8 as f32);
         self.set = set;
         self.sync_still();
         self.set_edit_font();

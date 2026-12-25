@@ -36,6 +36,7 @@ cargo build --release -p madify
 | `src/` | The browser: window, tabs, UI drawing, settings, home page, extensions |
 | `src/engine.rs` | WebView2 integration (the Chromium web engine) |
 | `src/crx.rs`, `src/ext.rs` | Chrome Web Store extensions (CRX3 download and management) |
+| `src/passwords.rs` | Import of passwords from a CSV file into the profile's own encrypted store |
 | `src/translate.rs` | Page translator and quick translate, contributed by [PhamTriHien](https://github.com/PhamTriHien) |
 | `src/google.rs`, `src/sync.rs` | Optional Google sign-in (OAuth) and sync |
 | `setup/` | The installer and uninstaller (one self-drawn exe) |

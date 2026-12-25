@@ -54,7 +54,7 @@ impl App {
     pub(super) fn login(&mut self) {
         let Some(cfg) = google::config(&self.dir) else {
             self.modals.push(Modal::Msg(
-                tr("Login Google butuh berkas google.json dari Google Cloud di samping Madify.exe. Langkahnya ada di README.md.").into(),
+                tr("Versi ini belum mendukung login Google. Semua fitur lain tetap jalan tanpa akun.").into(),
             ));
             return;
         };
@@ -134,16 +134,18 @@ impl App {
             ),
             _ => {
                 let ready = google::config(&self.dir).is_some();
-                let sub = if ready { tr("Nama dan foto profilmu tampil di Madify") } else { tr("Login Google belum aktif: berkas google.json belum ada") };
-                (tr("Belum masuk").to_string(), sub.to_string(), "Masuk dengan Google", Hit::Login, ready)
+                let sub = if ready { tr("Nama dan foto profilmu tampil di Madify") } else { tr("Versi ini belum mendukung login Google. Semua fitur lain tetap jalan tanpa akun.") };
+                (tr("Belum masuk").to_string(), sub.to_string(), if ready { "Masuk dengan Google" } else { "" }, Hit::Login, ready)
             }
         };
-        let bw = c.text_width(tr(label), &self.fonts.semi) + s(40);
+        let bw = if label.is_empty() { 0 } else { c.text_width(tr(label), &self.fonts.semi) + s(40) };
         let b = rect(r.right - s(20) - bw, r.top + s(33), bw, s(38));
         let l = r.left + s(102);
         c.text(&title, &RECT { left: l, top: r.top + s(28), right: b.left - s(12), bottom: r.top + s(54) }, &self.fonts.title, k.text, LEFT);
         c.text(&sub, &RECT { left: l, top: r.top + s(54), right: b.left - s(12), bottom: r.top + s(76) }, &self.fonts.small, k.dim, LEFT);
-        self.pill(c, b, "", label, hit, main);
+        if !label.is_empty() {
+            self.pill(c, b, "", label, hit, main);
+        }
     }
 
     // ---- welcome ----

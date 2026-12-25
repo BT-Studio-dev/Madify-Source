@@ -10,6 +10,7 @@ mod icon;
 mod inspeksi;
 mod lang;
 mod media;
+mod passwords;
 mod scene;
 mod shell;
 mod store;
@@ -540,7 +541,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             );
         }
         WM_GETMINMAXINFO => {
-            let d = GetDpiForWindow(hwnd).max(96) as i32;
+            let d = app::min_dpi(GetDpiForWindow(hwnd).max(96) as i32);
             (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * d / 96, y: 360 * d / 96 };
         }
         WM_COPYDATA => {
@@ -580,6 +581,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SHOWWINDOW if lp.0 == SW_PARENTOPENING.0 as isize => LRESULT(0), // suggestions do not come back
         WM_LBUTTONDOWN => {
             dispatch(Ev::SuggestClick(xy(lp).1));
             LRESULT(0)
@@ -607,8 +609,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
             APP.with(|a| {
-                if let Ok(a) = a.try_borrow() {
-                    if let Some(a) = a.as_ref() {
+                if let Ok(mut a) = a.try_borrow_mut() {
+                    if let Some(a) = a.as_mut() {
                         a.paint_pop(dc);
                     }
                 }
@@ -639,6 +641,9 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_KEYDOWN => dispatch(Ev::PopKey(wp.0 as u16)),
         WM_ACTIVATE if wp.0 & 0xffff == 0 => dispatch(Ev::PopBlur),
         WM_CLOSE => dispatch(Ev::PopKey(VK_ESCAPE.0)),
+        // Windows hides this window together with a minimized Madify and shows it again afterwards, even when the
+        // menu was closed in between. That left an empty window on top that took every click.
+        WM_SHOWWINDOW if lp.0 == SW_PARENTOPENING.0 as isize && !app::POP_OPEN.get() => {}
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
@@ -697,6 +702,36 @@ fn marks_dialog(owner: HWND, title: &str, save: bool) -> Option<PathBuf> {
         ..Default::default()
     };
     if !unsafe { if save { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) } }.as_bool() {
+        return None;
+    }
+    let n = buf.iter().position(|c| *c == 0)?;
+    Some(String::from_utf16_lossy(&buf[..n]).into())
+}
+
+/// Dialog for where to save a download, starting from a suggested path. `over`: ask before replacing a file.
+pub fn save_file_as(owner: HWND, start: &std::path::Path, over: bool) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut buf = [0u16; 4096];
+    for (d, c) in buf[..4095].iter_mut().zip(start.as_os_str().encode_wide()) {
+        *d = c;
+    }
+    let ext = start.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let all = lang::tr("Semua berkas");
+    let kind = if ext.is_empty() { String::new() } else { format!("{}\0*.{ext}\0", ext.to_uppercase()) };
+    let filter: Vec<u16> = format!("{kind}{all}\0*.*\0\0").encode_utf16().collect();
+    let (title, ext) = (HSTRING::from(lang::tr("Simpan sebagai")), HSTRING::from(ext));
+    let mut o = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrDefExt: PCWSTR(ext.as_ptr()),
+        Flags: OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | if over { OFN_OVERWRITEPROMPT } else { OPEN_FILENAME_FLAGS(0) },
+        ..Default::default()
+    };
+    if !unsafe { GetSaveFileNameW(&mut o) }.as_bool() {
         return None;
     }
     let n = buf.iter().position(|c| *c == 0)?;
@@ -794,9 +829,17 @@ pub fn pick_folder(owner: HWND, title: &str) -> windows::core::Result<Option<Pat
 
 /// Dialog for choosing a `.crx` extension file to install manually.
 pub fn pick_crx(owner: HWND) -> Option<PathBuf> {
+    pick_file(owner, lang::tr("Pilih berkas ekstensi (.crx)"), "Ekstensi Chrome (.crx)\0*.crx\0\0")
+}
+
+pub fn pick_csv(owner: HWND) -> Option<PathBuf> {
+    pick_file(owner, lang::tr("Impor kata sandi"), "CSV\0*.csv\0\0")
+}
+
+fn pick_file(owner: HWND, title: &str, filter: &str) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
-    let title = HSTRING::from(lang::tr("Pilih berkas ekstensi (.crx)"));
-    let filter: Vec<u16> = "Ekstensi Chrome (.crx)\0*.crx\0\0".encode_utf16().collect();
+    let title = HSTRING::from(title);
+    let filter: Vec<u16> = filter.encode_utf16().collect();
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,

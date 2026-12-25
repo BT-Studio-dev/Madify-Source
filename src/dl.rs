@@ -226,8 +226,9 @@ impl App {
     }
 
     /// Start downloading an item from the media menu. It no longer depends on the tab it came from.
-    pub(super) fn dl_media(&mut self, item: crate::media::MediaItem, cookie: String, keep: bool) {
-        let job = crate::media::start_download(item, cookie, &self.set.downloads);
+    pub(super) fn dl_media(&mut self, item: crate::media::MediaItem, cookie: String, keep: bool, dir: Option<PathBuf>) {
+        let dir = dir.map_or_else(|| self.set.downloads.clone(), |d| d.display().to_string());
+        let job = crate::media::start_download(item, cookie, &dir);
         let mut d = Dl {
             tab: 0, host: job.host.clone(), op: None, job: Some(job), keep, path: PathBuf::new(), got: 0, total: 0, state: State::Run,
             why: "", marks: VecDeque::new(), speed: 0.0, active: Duration::ZERO, last: Instant::now(),

@@ -98,6 +98,10 @@ const DNSKEY: u8 = 11;
 /// Remove one site from the list that is never put to sleep.
 const UNWAKE: u8 = 12;
 
+/// Size of the interface.
+const SCALE: u8 = 13;
+
+const SCALES: [u32; 5] = [90, 100, 110, 125, 150];
 const SLEEPS: [u64; 4] = [15, 30, 60, 300];
 const DISCARDS: [u64; 4] = [0, 5, 15, 30];
 const LIMITS: [u64; 4] = [0, 500, 800, 1500];
@@ -139,6 +143,8 @@ pub struct Pop {
     tag: u8,
     w: i32,
     h: i32,
+    /// DPI and fonts for a menu that would otherwise be taller than the screen.
+    small: Option<(i32, Fonts)>,
 }
 
 pub fn lerp(a: u32, b: u32, t: f32) -> u32 {
@@ -155,6 +161,16 @@ pub(super) const fn op(c: u32) -> u32 {
 
 pub(super) fn inset(r: &RECT, d: i32) -> RECT {
     RECT { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+
+pub(super) const TOGGLES: usize = 17;
+
+/// Every switch in the settings, in the order of the numbers used by `toggle_row`.
+pub(super) fn toggles(s: &Settings) -> [bool; TOGGLES] {
+    [
+        s.adblock, s.bookmark_bar, s.restore, s.live_wall, s.updates, s.side_tabs, s.ram_cache, s.drive_sync, s.bar_home, s.side_slim, s.compact, s.mark_icons,
+        s.no_autoplay, s.ask_dl, !s.no_gpu, s.web_dark, s.plain_icons,
+    ]
 }
 
 impl App {
@@ -177,8 +193,8 @@ impl App {
 
     // ---- animation ----
 
-    fn toggles(&self) -> [bool; 13] {
-        [self.set.adblock, self.set.bookmark_bar, self.set.restore, self.set.live_wall, self.set.updates, self.set.side_tabs, self.set.ram_cache, self.set.drive_sync, self.set.bar_home, self.set.side_slim, self.set.compact, self.set.mark_icons, self.set.no_autoplay]
+    fn toggles(&self) -> [bool; TOGGLES] {
+        toggles(&self.set)
     }
 
     pub(super) fn moving(&self) -> bool {
@@ -232,9 +248,21 @@ impl App {
     fn part(&self, i: usize) -> bool {
         self.set.home & 1 << i != 0
     }
-    /// Additional buttons on the right. In narrow windows the address matters more.
+    /// Additional buttons on the right. Narrow windows keep as many as fit beside a usable address box.
     fn extra_tools(&self, w: i32) -> Vec<usize> {
-        [LINK, HISTORY, MARKS, LOADS].into_iter().filter(|i| w >= self.s(760) && self.tool(*i)).collect()
+        let mut v: Vec<usize> = [LINK, HISTORY, MARKS, LOADS].into_iter().filter(|i| self.tool(*i)).collect();
+        if w < self.s(760) {
+            let meter = if self.tool(METER) { self.s(108) } else { 0 };
+            let free = w - self.omni_x() - self.s(44 + 10 + 200) - meter - self.dl_pill_w(w) - self.ext_w();
+            let n = (free.max(0) / self.s(37)) as usize;
+            v.drain(..v.len().saturating_sub(n)); // the last ones are used the most
+        }
+        v
+    }
+    /// Left edge of the address box.
+    fn omni_x(&self) -> i32 {
+        let left = [FORWARD, RELOAD, HOME].into_iter().filter(|i| self.tool(*i)).count() as i32;
+        self.s(55 + 37 * left)
     }
     /// Width of the toolbar's right end: menu, additional buttons, and memory meter.
     fn tail_w(&self, w: i32) -> i32 {
@@ -253,8 +281,7 @@ impl App {
     }
 
     pub(super) fn omni_rect(&self, w: i32) -> RECT {
-        let left = [FORWARD, RELOAD, HOME].into_iter().filter(|i| self.tool(*i)).count() as i32;
-        let x = self.s(55 + 37 * left);
+        let x = self.omni_x();
         let w = self.bar_w(w);
         rect(x, self.tool_y(), (w - x - self.tail_w(w) - self.s(10) - self.dl_pill_w(w) - self.ext_w()).max(self.s(60)), self.s(34))
     }
@@ -1206,6 +1233,13 @@ impl App {
 
                 self.mode_row(&c, row(y));
                 y += rh;
+                self.toggle_row(&c, row(y), "Gelapkan situs", "Situs tanpa mode gelap ikut gelap selama Madify memakai warna gelap", 15);
+                y += rh;
+                let sel = SCALES.iter().position(|v| *v == self.set.scale).unwrap_or(1);
+                self.pick_row(&c, row(y), "Ukuran tampilan", "Tab, toolbar, dan menu. Halaman web tidak ikut", &["90%", "100%", "110%", "125%", "150%"], sel, SCALE);
+                y += rh;
+                self.toggle_row(&c, row(y), "Ikon menu satu warna", "Mengikuti warna tema, bukan warna-warni", 16);
+                y += rh;
                 self.toggle_row(&c, row(y), "Tampilan ringkas", "Bar tab dan toolbar lebih pendek, halaman lebih luas", 10);
                 y += rh;
                 self.button_row(&c, row(y), "Tombol toolbar", "Pilih tombol yang tampil, atau klik kanan di toolbar", "Atur", 11, false);
@@ -1317,8 +1351,16 @@ impl App {
                 let to = if self.set.downloads.is_empty() { tr("Folder Downloads di Windows").to_string() } else { self.set.downloads.clone() };
                 self.button_row(&c, row(y), "Folder unduhan", &to, "Ganti", 14, false);
                 y += rh;
+                self.toggle_row(&c, row(y), "Tanya lokasi setiap mengunduh", "Pilih folder dan nama berkas sebelum unduhan dimulai", 13);
+                y += rh;
+                self.toggle_row(&c, row(y), "Akselerasi hardware", "Matikan jika video buram atau tampilan situs rusak", 14);
+                y += rh;
                 self.button_row(&c, row(y), "Impor bookmark dan riwayat", "Dari browser lain di komputer ini, atau dari berkas HTML", "Impor", 9, false);
                 y += rh;
+                if !self.private {
+                    self.button_row(&c, row(y), "Impor kata sandi", "Berkas CSV hasil ekspor dari browser atau pengelola kata sandi lain", "Impor", 15, false);
+                    y += rh;
+                }
                 self.button_row(&c, row(y), "Ekspor bookmark", "Berkas HTML yang bisa dibuka browser lain", "Ekspor", 10, false);
                 y += rh;
                 let dir = self.dir.display().to_string();
@@ -1358,8 +1400,11 @@ impl App {
                 y += rh;
                 self.button_row(&c, row(y), "Impor dari Chrome atau browser lain", "Bookmark dan riwayat dari profil di komputer ini", "Impor", 9, true);
                 y += rh;
-                self.toggle_row(&c, row(y), "Sinkron antarperangkat (opsional)", "Menyalin bookmark, riwayat, dan pengaturan ke Google Drive milikmu", 7);
-                y += rh;
+                // Sync goes through the Google account, so it is left out of builds that cannot sign in.
+                if self.account.is_some() || crate::google::config(&self.dir).is_some() {
+                    self.toggle_row(&c, row(y), "Sinkron antarperangkat (opsional)", "Menyalin bookmark, riwayat, dan pengaturan ke Google Drive milikmu", 7);
+                    y += rh;
+                }
             }
             7 => y = self.paint_dns(&c, x, y, w),
             _ => {
@@ -1729,6 +1774,10 @@ impl App {
                 self.set.mode = v;
                 self.apply_mode();
             }
+            SCALE => {
+                self.set.scale = SCALES[i.min(4)];
+                self.rescale();
+            }
             SLEEP => self.set.sleep_secs = SLEEPS[i.min(3)],
             DISCARD => self.set.discard_min = DISCARDS[i.min(3)],
             LIMIT => self.set.mem_limit = LIMITS[i.min(3)],
@@ -1759,10 +1808,21 @@ impl App {
                 7 => self.toggle_drive(),
                 6 => {
                     self.set.ram_cache = !self.set.ram_cache;
-                    if self.env.is_some() && self.set.ram_cache != self.lean {
-                        self.modals.push(Modal::AskEngineRestart);
-                    }
+                    self.ask_engine();
                 }
+                13 => {
+                    self.set.ask_dl = !self.set.ask_dl;
+                    engine::ASK.set(self.set.ask_dl);
+                }
+                14 => {
+                    self.set.no_gpu = !self.set.no_gpu;
+                    self.ask_engine();
+                }
+                15 => {
+                    self.set.web_dark = !self.set.web_dark;
+                    self.apply_mode();
+                }
+                16 => self.set.plain_icons = !self.set.plain_icons,
                 _ => self.set.updates = !self.set.updates,
             },
             _ => match i {
@@ -1781,6 +1841,7 @@ impl App {
                     }
                 }
                 9 => self.modals.push(Modal::ImportMenu),
+                15 => self.modals.push(Modal::ImportPass),
                 11 => self.modals.push(Modal::ToolMenu),
                 12 => self.modals.push(Modal::HomeMenu),
                 13 => self.open_name(AWAKE_NEW, ""),
@@ -1791,6 +1852,13 @@ impl App {
         }
         if key != BUTTON {
             self.save_settings();
+        }
+    }
+
+    /// Offer to restart the engine when it still runs with the old settings.
+    fn ask_engine(&mut self) {
+        if self.env.is_some() && self.engine_differs() {
+            self.modals.push(Modal::AskEngineRestart);
         }
     }
 
@@ -2252,6 +2320,13 @@ impl App {
                     Some(Ev::Ext(ExtEv::Restart)),
                     true,
                 ),
+                Modal::AskPass(v, skipped) => {
+                    let mut t = trf("Impor {} kata sandi? Mesin web dinyalakan ulang dan semua tab dimuat ulang.", &[&v.len()]);
+                    if skipped > 0 {
+                        t = format!("{t}\n\n{}", trf("{} baris dilewati karena bukan untuk situs web atau tanpa kata sandi.", &[&skipped]));
+                    }
+                    self.open_ask(t, "Impor", Some(Ev::PassGo(v)), true)
+                }
                 Modal::AskExtRestart(name) => self.open_ask(
                     trf("{} perlu menyalakan ulang mesin web supaya bisa mengatur suara tab. Semua tab akan dimuat ulang. Lanjutkan sekarang?", &[&name]),
                     "Nyalakan ulang",
@@ -2289,8 +2364,21 @@ impl App {
             self.pop_closed = None;
             return;
         }
-        let w = self.s(width);
-        let h = self.menu_rects(&v, w).last().map_or(0, |r| r.bottom) + self.s(6);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) };
+        let m = mi.rcWork;
+        let measure = |a: &Self| (a.s(width), a.menu_rects(&v, a.s(width)).last().map_or(0, |r| r.bottom) + a.s(6));
+        let (mut w, mut h) = measure(self);
+        let mut small = None;
+        let room = m.bottom - m.top;
+        if room > 0 && h > room {
+            // The rows are rounded one by one, so leave a little room for that.
+            let dpi = (self.dpi * (room - v.len() as i32) / h).max(60);
+            let normal = std::mem::replace(&mut self.dpi, dpi);
+            (w, h) = measure(self);
+            self.dpi = normal;
+            small = Some((dpi, Fonts::new(dpi)));
+        }
         let mut p = POINT::default();
         let a = anchor.and_then(|a| self.hits.iter().rev().find(|x| x.1 == a).map(|x| x.0));
         unsafe {
@@ -2307,9 +2395,6 @@ impl App {
                     }
                 }
             }
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
-            let m = mi.rcWork;
             if p.y + h > m.bottom {
                 p.y = match a {
                     Some(r) => p.y - (r.bottom - r.top) - self.s(12) - h,
@@ -2319,7 +2404,7 @@ impl App {
             p.x = p.x.min(m.right - w).max(m.left);
             p.y = p.y.min(m.bottom - h).max(m.top);
         }
-        self.show_pop(Pop { kind: Kind::Menu(v), sel: -1, tag, w, h }, p);
+        self.show_pop(Pop { kind: Kind::Menu(v), sel: -1, tag, w, h, small }, p);
     }
 
     /// Position of every menu item.
@@ -2373,7 +2458,7 @@ impl App {
             unsafe { SendMessageW(e, WM_SETFONT, Some(WPARAM(self.fonts.ui.0 .0 as usize)), Some(LPARAM(1))); }
         }
         [title, url].into_iter().for_each(crate::edit_side);
-        self.show_pop(Pop { kind: Kind::AddMark { title, url }, sel: 1, tag: 0, w, h }, p);
+        self.show_pop(Pop { kind: Kind::AddMark { title, url }, sel: 1, tag: 0, w, h, small: None }, p);
         let _ = unsafe { SetFocus(Some(title)) };
     }
 
@@ -2428,7 +2513,7 @@ impl App {
             let _ = SendMessageW(edit, 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1)));
         }
         crate::edit_side(edit);
-        self.show_pop(Pop { kind: Kind::Rename { edit, group }, sel: 1, tag: 0, w, h }, p);
+        self.show_pop(Pop { kind: Kind::Rename { edit, group }, sel: 1, tag: 0, w, h, small: None }, p);
         let _ = unsafe { SetFocus(Some(edit)) };
     }
 
@@ -2447,7 +2532,7 @@ impl App {
         let p = POINT { x: (r.left + r.right - w) / 2, y: (r.top + r.bottom - h) / 2 };
         // Actions that delete something: Cancel has the initial focus.
         let sel = if cancel { 0 } else { 1 };
-        self.show_pop(Pop { kind: Kind::Ask(text, ok, ev, cancel), sel, tag: 0, w, h }, p);
+        self.show_pop(Pop { kind: Kind::Ask(text, ok, ev, cancel), sel, tag: 0, w, h, small: None }, p);
     }
 
     fn show_pop(&mut self, pop: Pop, p: POINT) {
@@ -2456,6 +2541,7 @@ impl App {
         let grab = !matches!(pop.kind, Kind::AddMark { .. } | Kind::Rename { .. });
         self.hide_suggest();
         self.pop = Some(pop);
+        POP_OPEN.set(true);
         unsafe {
             let _ = SetWindowPos(self.menu, Some(HWND_TOP), p.x, p.y, w, h, SWP_SHOWWINDOW);
             let _ = SetForegroundWindow(self.menu);
@@ -2487,6 +2573,7 @@ impl App {
                 },
                 _ => {}
             }
+            POP_OPEN.set(false);
             self.pop_closed = Some((p.tag, Instant::now()));
             let _ = unsafe { ShowWindow(self.menu, SW_HIDE) };
         }
@@ -2498,7 +2585,22 @@ impl App {
         [rect(p.w - s(20) - s(120) - s(10) - s(110), y, s(110), s(38)), rect(p.w - s(20) - s(120), y, s(120), s(38))]
     }
 
-    fn pop_at(&self, x: i32, y: i32) -> i32 {
+    /// Swap in the size of a shrunken menu; calling it again puts the normal size back.
+    fn swap_size(&mut self) {
+        if let Some((dpi, fonts)) = self.pop.as_mut().and_then(|p| p.small.as_mut()) {
+            std::mem::swap(&mut self.dpi, dpi);
+            std::mem::swap(&mut self.fonts, fonts);
+        }
+    }
+
+    fn pop_at(&mut self, x: i32, y: i32) -> i32 {
+        self.swap_size();
+        let at = self.pop_find(x, y);
+        self.swap_size();
+        at
+    }
+
+    fn pop_find(&self, x: i32, y: i32) -> i32 {
         let Some(p) = &self.pop else { return -1 };
         match &p.kind {
             Kind::Menu(v) => {
@@ -2686,7 +2788,13 @@ impl App {
         let _ = unsafe { InvalidateRect(Some(self.menu), None, false) };
     }
 
-    pub fn paint_pop(&self, dc: HDC) {
+    pub fn paint_pop(&mut self, dc: HDC) {
+        self.swap_size();
+        self.paint_menu(dc);
+        self.swap_size();
+    }
+
+    fn paint_menu(&self, dc: HDC) {
         let Some(p) = &self.pop else { return };
         let buf = Surface::new(dc, p.w, p.h);
         let c = Canvas::new(&buf);
@@ -2701,8 +2809,8 @@ impl App {
                 for (i, it) in v.iter().enumerate() {
                     let r = rs[i];
                     let on = p.sel == i as i32;
-                    // Main menu: every icon has its own color.
-                    let (_, ta, tb, _) = THEMES[(i + 5) % THEMES.len()];
+                    // Main menu: every icon has its own color, unless the user prefers one color.
+                    let (ta, tb) = if self.set.plain_icons { (ga & 0xffffff, gb & 0xffffff) } else { (THEMES[(i + 5) % THEMES.len()].1, THEMES[(i + 5) % THEMES.len()].2) };
                     match it.look {
                         Look::Banner => {
                             c.round2(&r, s(14), ga, gb);

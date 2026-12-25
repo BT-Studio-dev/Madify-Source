@@ -1122,11 +1122,25 @@ fn settle(from: &Path, dir: &Path, stem: &str, ext: &str) -> Fallible<PathBuf> {
     Ok(to)
 }
 
+/// `dir`, or Downloads when that folder is not usable.
+fn target_dir(dir: &str) -> PathBuf {
+    Some(PathBuf::from(dir)).filter(|d| !dir.is_empty() && d.is_dir()).unwrap_or_else(downloads_dir)
+}
+
+fn stem_of(item: &MediaItem) -> String {
+    let name = if item.title.is_empty() { url_title(&item.url) } else { item.title.clone() };
+    sanitize_filename(&if item.quality.is_empty() { name } else { format!("{name} {}", item.quality) })
+}
+
+/// Where this item would be saved without asking.
+pub fn suggested_path(item: &MediaItem, dir: &str) -> PathBuf {
+    target_dir(dir).join(format!("{}.{}", stem_of(item), item.ext))
+}
+
 /// Starts a download into `dir`, or into Downloads when that folder is not usable.
 pub fn start_download(item: MediaItem, cookie: String, dir: &str) -> Arc<Job> {
-    let dir = Some(PathBuf::from(dir)).filter(|d| !dir.is_empty() && d.is_dir()).unwrap_or_else(downloads_dir);
-    let name = if item.title.is_empty() { url_title(&item.url) } else { item.title.clone() };
-    let stem = sanitize_filename(&if item.quality.is_empty() { name } else { format!("{name} {}", item.quality) });
+    let dir = target_dir(dir);
+    let stem = stem_of(&item);
     let claimed = claim(&dir, &stem, &item.ext);
     let job = Arc::new(Job {
         got: AtomicI64::new(0),

@@ -233,14 +233,22 @@ unsafe fn rows(file: &Path, sql: &str, n: i32) -> Option<Vec<Vec<String>>> {
             if p.is_null() { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, size(q, i).max(0) as usize)).into_owned() }
         };
         let mut v = vec![];
-        while step(q) == 100 {
-            v.push((0..n).map(col).collect());
-        }
-        out = Some(v);
+        let end = loop {
+            match step(q) {
+                100 => v.push((0..n).map(col).collect()),
+                r => break r,
+            }
+        };
+        out = (end == 101).then_some(v); // anything else than "done" is an error, such as a locked file
         done(q);
     }
     close(db);
     out
+}
+
+/// `rows` for a database of our own. `n` = 0: a command without a result.
+pub fn query(file: &Path, sql: &str, n: i32) -> Option<Vec<Vec<String>>> {
+    unsafe { rows(file, sql, n) }
 }
 
 fn unescape(s: &str) -> String {
