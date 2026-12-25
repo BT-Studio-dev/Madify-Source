@@ -1342,7 +1342,7 @@ pub fn version() -> &'static str {
     // One thread stores the version; the others keep using the stored one.
     match V.set(now) {
         Ok(()) => V.get().unwrap(),
-        Err(_) => V.get().filter(|v| !v.is_empty()).unwrap_or(""),
+        Err(_) => V.get().filter(|v| !v.is_empty()).map_or("", |v| v.as_str()),
     }
 }
 
