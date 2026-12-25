@@ -47,6 +47,8 @@ jobs:
           } else {
             gh release create $tag $files --repo $env:GITHUB_REPOSITORY --title "Madify $tag" --generate-notes --verify-tag
           }
+          # Deleting and recreating a tag turns its published release into a draft; make sure it is public again.
+          if (!$LASTEXITCODE) { gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false }
           if ($LASTEXITCODE) { throw "gh release failed with exit code $LASTEXITCODE" }
 
       - name: Attest
